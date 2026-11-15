@@ -1,0 +1,232 @@
+@import "tailwindcss";
+
+@theme {
+  /* CryptoMine dark-neon palette */
+  --color-navy-950: #070b1a;
+  --color-navy-900: #0d1226;
+  --color-navy-850: #101832;
+  --color-navy-800: #141b36;
+  --color-navy-700: #1b2547;
+  --color-navy-600: #232f5c;
+
+  --color-electric: #4d8dff;
+  --color-neon-cyan: #3ed3ff;
+  --color-violet-neon: #8b5cf6;
+
+  --color-gold-300: #ffe08a;
+  --color-gold-400: #ffd15c;
+  --color-gold-500: #ffc93c;
+  --color-gold-600: #f0a320;
+
+  --font-sans:
+    "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-pulse-glow: pulse-glow 3.2s ease-in-out infinite;
+  --animate-coin-shine: coin-shine 3.5s linear infinite;
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(-5px);
+  }
+  50% {
+    transform: translateY(5px);
+  }
+}
+
+@keyframes pulse-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes coin-shine {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+/* rotating sunburst light rays behind/underneath the 3D machine */
+@keyframes sunburst-spin {
+  0% {
+    transform: translateZ(10px) rotate(0deg);
+  }
+  100% {
+    transform: translateZ(10px) rotate(360deg);
+  }
+}
+
+/* ember particles rising through the red 3D backdrop */
+@keyframes particle-rise {
+  0% {
+    transform: translateY(8vh) scale(0.9);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translateY(-88vh) scale(1.05);
+    opacity: 0;
+  }
+}
+
+/* breathing golden halo for the Collect Coins button */
+@keyframes gold-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 10px 28px rgba(255, 201, 60, 0.35),
+      0 0 14px rgba(255, 201, 60, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
+  50% {
+    box-shadow:
+      0 10px 36px rgba(255, 201, 60, 0.6),
+      0 0 30px rgba(255, 201, 60, 0.9),
+      inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  }
+}
+
+@keyframes slide-up-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pulse-ring {
+  0%,
+  100% {
+    box-shadow: 0 4px 16px rgba(88, 204, 2, 0.35), inset 0 0 8px rgba(88, 204, 2, 0.15);
+  }
+  50% {
+    box-shadow: 0 4px 26px rgba(88, 204, 2, 0.65), inset 0 0 14px rgba(88, 204, 2, 0.3);
+  }
+}
+
+@keyframes medal-shine {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes shimmer-sweep {
+  0% {
+    transform: translateX(-150%) skewX(-25deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  45%,
+  100% {
+    transform: translateX(250%) skewX(-25deg);
+    opacity: 0;
+  }
+}
+
+@keyframes float-subtle {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(1.5deg);
+  }
+}
+
+@keyframes particle-burst {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(0.5);
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy)) scale(1.1);
+  }
+}
+
+@keyframes float-up-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(0px) scale(0.8);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1.08);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-28px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-42px) scale(0.9);
+  }
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-navy-950 font-sans text-slate-100 antialiased;
+    overscroll-behavior-y: none;
+  }
+
+  /* Keep media/emoji from blowing up narrow layouts */
+  img,
+  video {
+    max-width: 100%;
+  }
+}
+
+@layer components {
+  /* Dark glass card used across the app */
+  .card-glass {
+    @apply rounded-2xl border border-electric/25 bg-navy-800/75 shadow-[0_12px_36px_rgba(2,6,20,0.55)] backdrop-blur-md;
+  }
+
+  /* Small circular icon button (search / bell) */
+  .icon-btn {
+    @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-navy-800/80 text-slate-300 transition-all duration-150 hover:border-electric/60 hover:bg-navy-700/80 hover:text-white active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-cyan/70;
+  }
+
+  /* Gold primary CTA (Mine Now) */
+  .btn-gold {
+    @apply inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-gold-300 via-gold-500 to-gold-600 py-3.5 text-base font-extrabold text-navy-950 shadow-[0_10px_28px_rgba(255,201,60,0.35),inset_0_1px_0_rgba(255,255,255,0.55)] transition-all duration-150 hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-300/80 focus-visible:ring-offset-2 focus-visible:ring-offset-navy-950;
+  }
+
+  /* Extra animated gold glow for the Collect Coins CTA */
+  .btn-gold-glow {
+    animation: gold-pulse 2s ease-in-out infinite;
+  }
+}
