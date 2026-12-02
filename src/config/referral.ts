@@ -24,7 +24,7 @@ export const REFERRAL_CONFIG = {
   /** Minimum friend deposit in USD required to earn referral commission */
   minDepositForCommissionUsd: 3,
   /** Bot username for invite links */
-  botUsername: "CryptoMine_bot",
+  botUsername: "zorqanbot",
 };
 
 export const DEMO_REFERRAL_STATS = {
