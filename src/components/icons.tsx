@@ -239,6 +239,15 @@ export function IconTrophy(props: IconProps) {
   );
 }
 
+export function IconBuy(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6 7h12l-1 13H7L6 7z" />
+      <path d="M9 7V6a3 3 0 0 1 6 0v1" />
+    </svg>
+  );
+}
+
 /** App logo: rounded square with a crystal bolt glyph. */
 export function Logo(props: IconProps) {
   return (

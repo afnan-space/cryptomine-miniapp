@@ -7,10 +7,12 @@
  */
 
 export const MINING_DATA = {
-  /** Demo coin balance shown on the Home page. */
-  balanceCoins: 1248.5,
-  /** Demo conversion rate: 1 coin ≈ 0.01 USDT (mock, UI only). */
-  coinToUsdtRate: 0.01,
+  /** Demo starting USDT balance shown on the Home live-mining card. */
+  balanceUsdt: 0.00025,
+  /** Demo starting deposit balance shown on the Miners page. */
+  depositBalanceUsdt: 200,
+  /** Demo starting Mystery Gift Boxes / spins available. */
+  giftBoxesAvailable: 3,
 } as const;
 
 /** Demo rank badge shown under the username. */
@@ -19,18 +21,11 @@ export const USER_RANK = "Bronze Member";
 /** Demo unread notifications count for the bell indicator. */
 export const UNREAD_NOTIFICATIONS = 3;
 
-export function formatCoins(value: number): string {
-  return value.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
-
-export function formatUsdt(value: number): string {
-  // Truncate (not round) so 1248.50 coins -> 12.48 USDT, matching the spec.
-  const truncated = Math.floor(value * 100) / 100;
-  return truncated.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+export function formatUsdt(value: number, decimals = 2): string {
+  const factor = Math.pow(10, decimals);
+  const rounded = Math.round(value * factor) / factor;
+  return rounded.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
   });
 }

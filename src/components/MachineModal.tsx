@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import AutoVideo from "./AutoVideo";
-import type { Machine } from "../config/miners";
-import goldCoin from "../assets/gold-coin.png";
+import { formatDollar, type Machine } from "../config/miners";
+import usdtLogo from "../assets/usdt-logo.png";
 
 /** Demo claim window length (25:30) */
 const CLAIM_SECONDS = 25 * 60 + 30;
@@ -19,7 +19,7 @@ interface BurstParticle {
   dy: string;
 }
 
-const BURST_EMOJIS = ["🪙", "✨", "🎉", "💎", "⭐", "⚡"];
+const BURST_EMOJIS = ["💵", "✨", "🎉", "💎", "⭐", "⚡"];
 
 export default function MachineModal({
   machine,
@@ -39,8 +39,8 @@ export default function MachineModal({
   const owned = level > 0;
   const speed = machine.rate * Math.max(level, 1);
 
-  // Live demo counters
-  const [mined, setMined] = useState(speed * 12);
+  // Live demo counters (USDT)
+  const [mined, setMined] = useState(speed * 0.12);
   const [remaining, setRemaining] = useState(CLAIM_SECONDS);
   const [claimParticles, setClaimParticles] = useState<BurstParticle[]>([]);
   const [claimToast, setClaimToast] = useState<string | null>(null);
@@ -62,7 +62,7 @@ export default function MachineModal({
   });
 
   useEffect(() => {
-    setMined(speed * 12);
+    setMined(speed * 0.12);
     setRemaining(CLAIM_SECONDS);
     if (!owned) return;
     const timer = setInterval(() => {
@@ -81,7 +81,7 @@ export default function MachineModal({
   }, [onClose]);
 
   const nextLevel = level + 1;
-  const upgradePrice = Math.round(machine.priceNum * 1.5 * Math.max(level, 1));
+  const upgradePrice = Math.round(machine.priceNum * Math.max(level, 1));
 
   // Interactive 3D Card Tilt Handlers (Mouse & Touch)
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -104,9 +104,9 @@ export default function MachineModal({
     setTilt({ rx: 0, ry: 0, px: 50, py: 50, active: false });
   };
 
-  // Claim Mined Coins with celebration burst
-  const handleCollectCoins = () => {
-    const collectedAmount = Math.round(mined);
+  // Claim Mined USDT with celebration burst
+  const handleCollectUsdt = () => {
+    const collectedAmount = Math.round(mined * 100) / 100;
     onClaim(collectedAmount);
 
     const particles: BurstParticle[] = Array.from({ length: 24 }, (_, i) => {
@@ -122,7 +122,7 @@ export default function MachineModal({
     });
 
     setClaimParticles(particles);
-    setClaimToast(`+${collectedAmount.toLocaleString()} Coins Collected! 🪙`);
+    setClaimToast(`+${collectedAmount.toFixed(2)} USDT Collected! 💵`);
     setMined(0);
     setRemaining(CLAIM_SECONDS);
 
@@ -303,11 +303,11 @@ export default function MachineModal({
             <div className="grid grid-cols-2 gap-2 text-center">
               <div>
                 <span className="text-[10px] font-black uppercase text-amber-950/70">
-                  ★ Hashrate
+                  ★ Daily Yield
                 </span>
                 <p className="text-sm sm:text-base font-black text-amber-950">
-                  ⚡ {speed.toLocaleString("en-US")}
-                  <span className="text-[10px] font-bold text-amber-950/70"> /h</span>
+                  ⚡ {formatDollar(machine.dailyYield * Math.max(level, 1))}
+                  <span className="text-[10px] font-bold text-amber-950/70"> Per Day</span>
                 </p>
               </div>
 
@@ -316,13 +316,14 @@ export default function MachineModal({
                   Total Mined
                 </span>
                 <p className="flex items-center justify-center gap-1 text-sm sm:text-base font-black text-amber-950">
-                  <img src={goldCoin} alt="" className="h-4 w-4" />
+                  <img src={usdtLogo} alt="" className="h-4 w-4 shrink-0" />
                   <span>
                     {mined.toLocaleString("en-US", {
-                      minimumFractionDigits: 1,
-                      maximumFractionDigits: 1,
+                      minimumFractionDigits: 4,
+                      maximumFractionDigits: 4,
                     })}
                   </span>
+                  <span className="text-[10px] font-bold text-amber-950/70">USDT</span>
                 </p>
               </div>
             </div>
@@ -350,12 +351,12 @@ export default function MachineModal({
                 {/* Chunky Dark Button with Yellow Text (Like "Order Food" in 5e945b45.jpg) */}
                 <button
                   type="button"
-                  onClick={handleCollectCoins}
+                  onClick={handleCollectUsdt}
                   className="group relative flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-950 border-b-[4px] border-black py-3 px-5 font-black uppercase tracking-wider text-amber-300 shadow-lg active:translate-y-1 active:border-b-0 hover:bg-black transition-all cursor-pointer"
                 >
-                  <img src={goldCoin} alt="" className="h-5 w-5" />
+                  <img src={usdtLogo} alt="" className="h-5 w-5 shrink-0" />
                   <span className="text-xs sm:text-sm">
-                    Collect Coins ({Math.round(mined).toLocaleString()})
+                    Collect USDT ({mined.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                   </span>
                 </button>
 
@@ -364,9 +365,9 @@ export default function MachineModal({
                   onClick={onUpgrade}
                   className="group relative flex w-full items-center justify-between rounded-xl bg-amber-950/15 border border-amber-950/30 py-2.5 px-3.5 font-black text-amber-950 hover:bg-amber-950/20 active:scale-98 transition-all cursor-pointer"
                 >
-                  <span className="text-xs">🚀 Upgrade to Level {nextLevel}</span>
+                  <span className="text-xs">🚀 Upgrade (LVL {nextLevel})</span>
                   <span className="text-xs font-black">
-                    {upgradePrice.toLocaleString("en-US")} USDT
+                    {upgradePrice}$
                   </span>
                 </button>
               </>

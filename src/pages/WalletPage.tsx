@@ -1,817 +1,892 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import QRCode from "qrcode";
 import {
   IconCheck,
   IconChevronRight,
   IconCopy,
   IconDeposit,
-  IconWithdraw,
-  IconWallet,
   IconPickaxe,
   IconReferral,
+  IconWallet,
+  IconWithdraw,
 } from "../components/icons";
-import goldCoin from "../assets/gold-coin.png";
-import { AnimatedCounter } from "../components/AnimatedCounter";
-import { formatUsdt } from "../config/appData";
+import { MINING_DATA, formatUsdt } from "../config/appData";
+import { checkRelayDepositStatus, fetchRelayDepositAddress } from "../config/relayApi";
+import { useLang } from "../i18n/LanguageContext";
+import usdtLogo from "../assets/usdt-logo.png";
+import tonLogo from "../assets/ton-logo.png";
+import bnbLogo from "../assets/bnb-logo.png";
 
-export type WalletSubTab = "deposit" | "withdraw" | "history";
-
-interface Transaction {
+interface HistoryItem {
   id: string;
-  type: "deposit" | "withdraw" | "mining" | "referral";
+  type: "deposit" | "withdraw" | "referral" | "mining";
   title: string;
-  amountCoins?: number;
-  amountUsdt?: number;
+  amountUsdt: number;
   date: string;
-  status: "completed" | "pending";
-  txHash?: string;
+  status: "Completed" | "Pending";
 }
 
-const INITIAL_TRANSACTIONS: Transaction[] = [
+interface CoinOption {
+  id: "usdt" | "ton" | "bnb";
+  symbol: string;
+  name: string;
+  network: string;
+  address: string;
+  logo: string;
+  minWithdraw: number;
+}
+
+const SUPPORTED_COINS: CoinOption[] = [
   {
-    id: "tx-1",
-    type: "mining",
-    title: "Mining Rig Yield Payout",
-    amountCoins: 1200,
-    amountUsdt: 12.0,
-    date: "10 mins ago",
-    status: "completed",
-    txHash: "ton:7a3f...91c4",
+    id: "usdt",
+    symbol: "USDT",
+    name: "Tether",
+    network: "BEP20",
+    address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+    logo: usdtLogo,
+    minWithdraw: 0.1,
   },
   {
-    id: "tx-2",
-    type: "referral",
-    title: "Squad Referral Commission",
-    amountCoins: 500,
-    amountUsdt: 5.0,
-    date: "3 hours ago",
-    status: "completed",
-    txHash: "ton:2b9e...54d1",
+    id: "ton",
+    symbol: "TON",
+    name: "Toncoin",
+    network: "TON Network",
+    address: "EQC28kFqE_8z7X0K9_Yn94jXw7PqQ8mL4rTvZ1AbC8dEfGh",
+    logo: tonLogo,
+    minWithdraw: 3,
   },
   {
-    id: "tx-3",
-    type: "deposit",
-    title: "USDT Deposit (TON Jetton)",
-    amountUsdt: 25.0,
-    amountCoins: 2500,
-    date: "Yesterday",
-    status: "completed",
-    txHash: "ton:91e2...88fa",
-  },
-  {
-    id: "tx-4",
-    type: "withdraw",
-    title: "USDT Withdrawal to Wallet",
-    amountUsdt: 10.0,
-    amountCoins: 1000,
-    date: "3 days ago",
-    status: "completed",
-    txHash: "ton:4c81...00ff",
+    id: "bnb",
+    symbol: "BNB",
+    name: "BNB Smart Chain",
+    network: "BEP20",
+    address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+    logo: bnbLogo,
+    minWithdraw: 3,
   },
 ];
 
-interface Particle {
-  id: number;
-  emoji: string;
-  dx: string;
-  dy: string;
+const INITIAL_HISTORY: HistoryItem[] = [
+  {
+    id: "h-1",
+    type: "deposit",
+    title: "USDT Deposit",
+    amountUsdt: 25.0,
+    date: "Today, 2:15 PM",
+    status: "Completed",
+  },
+  {
+    id: "h-2",
+    type: "referral",
+    title: "Referral Bonus",
+    amountUsdt: 5.0,
+    date: "Today, 11:40 AM",
+    status: "Completed",
+  },
+  {
+    id: "h-3",
+    type: "withdraw",
+    title: "USDT Withdraw",
+    amountUsdt: 10.0,
+    date: "Yesterday",
+    status: "Completed",
+  },
+  {
+    id: "h-4",
+    type: "referral",
+    title: "8% Deposit Commission",
+    amountUsdt: 1.85,
+    date: "2 days ago",
+    status: "Completed",
+  },
+];
+
+const TURNSTILE_SITEKEY = "0x4AAAAAAEb2dceWS4s_7C2G";
+
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      theme?: "light" | "dark" | "auto";
+      action?: string;
+      callback?: (token: string) => void;
+      "expired-callback"?: () => void;
+      "error-callback"?: () => void;
+    },
+  ) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId?: string) => void;
 }
 
-const BURST_EMOJIS = ["✨", "🪙", "💎", "⭐", "🎉", "💰"];
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
 
 interface WalletPageProps {
-  initialSubTab?: WalletSubTab;
   onBack: () => void;
+  balanceUsdt?: number;
+  depositBalanceUsdt?: number;
+  subView?: "deposit" | "withdraw" | null;
+  onSubViewChange?: (view: "deposit" | "withdraw" | null) => void;
+  onUpdateBalance?: (newUsdt: number) => void;
+  onAddDepositBalance?: (amount: number) => void;
   onNotify?: (msg: string) => void;
-  balanceCoins?: number;
-  onUpdateBalance?: (newCoins: number) => void;
 }
 
 export default function WalletPage({
-  initialSubTab = "deposit",
   onBack,
-  onNotify,
-  balanceCoins = 1248.5,
+  balanceUsdt = MINING_DATA.balanceUsdt,
+  depositBalanceUsdt = 0,
+  subView = null,
+  onSubViewChange,
   onUpdateBalance,
+  onAddDepositBalance,
+  onNotify,
 }: WalletPageProps) {
-  const [subTab, setSubTab] = useState<WalletSubTab>(initialSubTab);
-  const [connectedWallet, setConnectedWallet] = useState<{
-    address: string;
-    name: string;
-  } | null>(null);
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [showWalletModal, setShowWalletModal] = useState(false);
-
-  // Deposit state
-  const [depositCurrency, setDepositCurrency] = useState<"USDT" | "TON">("USDT");
-  const [copiedDeposit, setCopiedDeposit] = useState(false);
-
-  // Withdraw state
+  const { tr } = useLang();
+  const [history, setHistory] = useState<HistoryItem[]>(INITIAL_HISTORY);
+  const [totalWithdrawn, setTotalWithdrawn] = useState<number>(10.0);
+  const [sheetStep, setSheetStep] = useState<1 | 2>(1);
+  const [sheetPhase, setSheetPhase] = useState<"up" | "down">("up");
+  const [selectedCoinId, setSelectedCoinId] = useState<CoinOption["id"]>("usdt");
+  const selectedCoin =
+    SUPPORTED_COINS.find((coin) => coin.id === selectedCoinId) ?? SUPPORTED_COINS[0];
+  const [copied, setCopied] = useState(false);
+  const [depositAddress, setDepositAddress] = useState<string>("");
+  const [depositQrUrl, setDepositQrUrl] = useState<string>("");
+  const [depositCheckEndpoint, setDepositCheckEndpoint] = useState<string>("");
+  const [depositQuotedUsd, setDepositQuotedUsd] = useState<number>(3);
+  const [depositStatus, setDepositStatus] = useState<"waiting" | "pending" | "success">("waiting");
+  const [depositLoading, setDepositLoading] = useState(false);
+  const [depositError, setDepositError] = useState<string | null>(null);
+  const [depositRetryKey, setDepositRetryKey] = useState(0);
   const [withdrawAddress, setWithdrawAddress] = useState("");
-  const [withdrawAmount, setWithdrawAmount] = useState("");
-  const [isSubmittingWithdraw, setIsSubmittingWithdraw] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstileRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
+  const timerRef = useRef<number | null>(null);
 
-  // History state & filter
-  const [transactions, setTransactions] = useState<Transaction[]>(INITIAL_TRANSACTIONS);
-  const [historyFilter, setHistoryFilter] = useState<"all" | "deposit" | "withdraw" | "mining">("all");
-
-  // Particle burst
-  const [particles, setParticles] = useState<Particle[]>([]);
-
-  const currentCoins = balanceCoins;
-  const currentUsdt = currentCoins * 0.01;
-
-  // Deposit address for demo
-  const DEMO_DEPOSIT_ADDRESS = "EQC28kFqE_8z7X0K9_Yn94jXw7PqQ8mL4rTvZ1AbC8dEfGh";
-
-  const triggerParticles = () => {
-    const newParticles: Particle[] = Array.from({ length: 18 }, (_, i) => {
-      const angle = (i / 18) * 360 + (Math.random() * 20 - 10);
-      const distance = 50 + Math.random() * 60;
-      const rad = (angle * Math.PI) / 180;
-      return {
-        id: Date.now() + i,
-        emoji: BURST_EMOJIS[i % BURST_EMOJIS.length],
-        dx: `${Math.cos(rad) * distance}px`,
-        dy: `${Math.sin(rad) * distance - 30}px`,
-      };
-    });
-    setParticles(newParticles);
-    setTimeout(() => setParticles([]), 1100);
-  };
-
-  // Connect wallet handler
-  const handleConnectWallet = (walletName: string) => {
-    setIsConnecting(true);
-    setTimeout(() => {
-      setIsConnecting(false);
-      setShowWalletModal(false);
-      const mockAddress = "UQDx8...7K3m";
-      setConnectedWallet({ address: mockAddress, name: walletName });
-      setWithdrawAddress(mockAddress);
-      triggerParticles();
-      onNotify?.(`🎉 Connected to ${walletName}!`);
-    }, 600);
-  };
-
-  const handleDisconnectWallet = () => {
-    setConnectedWallet(null);
-    setWithdrawAddress("");
-    onNotify?.("Wallet disconnected");
-  };
-
-  // Copy deposit address
-  const handleCopyDepositAddress = async () => {
-    try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(DEMO_DEPOSIT_ADDRESS);
-      }
-      setCopiedDeposit(true);
-      triggerParticles();
-      onNotify?.("Deposit address copied! 📋");
-      setTimeout(() => setCopiedDeposit(false), 2000);
-    } catch {
-      setCopiedDeposit(true);
-      setTimeout(() => setCopiedDeposit(false), 2000);
-    }
-  };
-
-  // Quick Demo Deposit Simulator
-  const handleSimulateDeposit = (usdtAmount: number) => {
-    const coinAmount = usdtAmount * 100;
-    const newTotal = currentCoins + coinAmount;
-    onUpdateBalance?.(newTotal);
-
-    const newTx: Transaction = {
-      id: `tx-${Date.now()}`,
-      type: "deposit",
-      title: `${usdtAmount} USDT Deposit (Demo)`,
-      amountUsdt: usdtAmount,
-      amountCoins: coinAmount,
-      date: "Just now",
-      status: "completed",
-      txHash: `ton:${Math.random().toString(36).substring(2, 10)}`,
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
     };
+  }, []);
 
-    setTransactions((prev) => [newTx, ...prev]);
-    triggerParticles();
-    onNotify?.(`+${usdtAmount} USDT (+${coinAmount.toLocaleString()} Coins) Deposited! 💰`);
-  };
-
-  // Withdraw submit handler
-  const handleWithdrawSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const amountNum = parseFloat(withdrawAmount);
-
-    if (isNaN(amountNum) || amountNum <= 0) {
-      onNotify?.("Please enter a valid withdrawal amount");
+  // Fetch live Relay.link deposit address & generate real QR code on Deposit Step 2
+  useEffect(() => {
+    if (subView !== "deposit" || sheetStep !== 2) {
       return;
     }
-    if (amountNum > currentUsdt) {
-      onNotify?.("Insufficient balance");
+
+    const controller = new AbortController();
+    setDepositLoading(true);
+    setDepositError(null);
+    setDepositAddress("");
+    setDepositQrUrl("");
+    setDepositCheckEndpoint("");
+    setDepositStatus("waiting");
+
+    fetchRelayDepositAddress(selectedCoin.id, controller.signal)
+      .then(async ({ depositAddress: addr, checkEndpoint, quotedAmountUsd }) => {
+        if (controller.signal.aborted) return;
+        const qr = await QRCode.toDataURL(addr, {
+          width: 240,
+          margin: 1,
+          color: { dark: "#0f172a", light: "#f8fafc" },
+        });
+        if (controller.signal.aborted) return;
+        setDepositAddress(addr);
+        setDepositQrUrl(qr);
+        setDepositCheckEndpoint(checkEndpoint ?? "");
+        setDepositQuotedUsd(quotedAmountUsd);
+        setDepositLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setDepositError(err instanceof Error ? err.message : "Failed to load deposit address");
+        setDepositLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [subView, sheetStep, selectedCoin.id, depositRetryKey]);
+
+  // Poll Relay.link status; when credited ("success"), auto-close sheet & add balance
+  useEffect(() => {
+    if (subView !== "deposit" || sheetStep !== 2 || !depositCheckEndpoint) {
+      return;
+    }
+
+    let cancelled = false;
+    let credited = false;
+    const controller = new AbortController();
+
+    const pollStatus = async () => {
+      if (cancelled || credited) return;
+      try {
+        const res = await checkRelayDepositStatus(depositCheckEndpoint, controller.signal);
+        if (cancelled || credited) return;
+
+        if (res.status === "pending" || res.status === "submitted") {
+          setDepositStatus("pending");
+        } else if (res.status === "success") {
+          credited = true;
+          setDepositStatus("success");
+          const amountToAdd =
+            Math.round((res.amountUsd ?? depositQuotedUsd) * 100000) / 100000;
+
+          onAddDepositBalance?.(amountToAdd);
+          setHistory((prev) => [
+            {
+              id: `h-${Date.now()}`,
+              type: "deposit",
+              title: `${selectedCoin.symbol} (${selectedCoin.network}) Deposit`,
+              amountUsdt: amountToAdd,
+              date: "Just now",
+              status: "Completed",
+            },
+            ...prev,
+          ]);
+          onNotify?.(`Deposit of +${amountToAdd.toFixed(2)} USDT credited!`);
+          closeSheet();
+        }
+      } catch {
+        // Ignore transient polling errors and retry on next interval
+      }
+    };
+
+    const intervalId = window.setInterval(pollStatus, 4000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(intervalId);
+    };
+  }, [subView, sheetStep, depositCheckEndpoint, depositQuotedUsd, selectedCoin.symbol, selectedCoin.network]);
+
+  // Explicitly render Cloudflare Turnstile widget on the Withdraw Step 2 sheet
+  useEffect(() => {
+    if (subView !== "withdraw" || sheetStep !== 2) {
+      setTurnstileToken(null);
+      return;
+    }
+
+    let cancelled = false;
+    let pollTimer: number | null = null;
+
+    const mountWidget = () => {
+      if (cancelled || !turnstileRef.current || !window.turnstile) return;
+      if (widgetIdRef.current) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {}
+        widgetIdRef.current = null;
+      }
+      widgetIdRef.current = window.turnstile.render(turnstileRef.current, {
+        sitekey: TURNSTILE_SITEKEY,
+        theme: "light",
+        action: "withdraw",
+        callback: (token: string) => setTurnstileToken(token),
+        "expired-callback": () => setTurnstileToken(null),
+        "error-callback": () => setTurnstileToken(null),
+      });
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      pollTimer = window.setInterval(() => {
+        if (window.turnstile) {
+          if (pollTimer) window.clearInterval(pollTimer);
+          mountWidget();
+        }
+      }, 150);
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) window.clearInterval(pollTimer);
+      if (widgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {}
+        widgetIdRef.current = null;
+      }
+    };
+  }, [subView, sheetStep]);
+
+  const currentUsdt = balanceUsdt;
+
+  const openSheet = (mode: "deposit" | "withdraw") => {
+    setSheetStep(1);
+    setSheetPhase("up");
+    onSubViewChange?.(mode);
+  };
+
+  const closeSheet = () => {
+    setSheetPhase("down");
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      onSubViewChange?.(null);
+      setSheetStep(1);
+      setSheetPhase("up");
+    }, 220);
+  };
+
+  const transitionToStep = (nextStep: 1 | 2) => {
+    setSheetPhase("down");
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setSheetStep(nextStep);
+      setSheetPhase("up");
+    }, 220);
+  };
+
+  const handleCopyAddress = async () => {
+    if (!depositAddress) return;
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(depositAddress);
+      }
+      setCopied(true);
+      onNotify?.(`${selectedCoin.symbol} address copied!`);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
+  const handleWithdrawSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amount = currentUsdt;
+    if (amount < selectedCoin.minWithdraw) {
+      onNotify?.(`Minimum withdrawal for ${selectedCoin.symbol} is ${selectedCoin.minWithdraw}$`);
       return;
     }
     if (!withdrawAddress.trim()) {
-      onNotify?.("Please enter or connect a destination address");
+      onNotify?.(`Enter a ${selectedCoin.symbol} (${selectedCoin.network}) address`);
+      return;
+    }
+    if (!turnstileToken) {
+      onNotify?.("Please complete the Cloudflare Turnstile check");
       return;
     }
 
-    setIsSubmittingWithdraw(true);
-
-    setTimeout(() => {
-      setIsSubmittingWithdraw(false);
-      const coinsDeducted = amountNum * 100;
-      onUpdateBalance?.(Math.max(0, currentCoins - coinsDeducted));
-
-      const newTx: Transaction = {
-        id: `tx-${Date.now()}`,
+    onUpdateBalance?.(0);
+    setTotalWithdrawn((prev) => Math.round((prev + amount) * 100) / 100);
+    setHistory((prev) => [
+      {
+        id: `h-${Date.now()}`,
         type: "withdraw",
-        title: `Withdrawal of ${amountNum} USDT`,
-        amountUsdt: amountNum,
-        amountCoins: coinsDeducted,
+        title: `${selectedCoin.symbol} (${selectedCoin.network}) Withdraw`,
+        amountUsdt: amount,
         date: "Just now",
-        status: "pending",
-        txHash: `ton:${Math.random().toString(36).substring(2, 10)}`,
-      };
-
-      setTransactions((prev) => [newTx, ...prev]);
-      setWithdrawAmount("");
-      triggerParticles();
-      onNotify?.(`Withdrawal request for ${amountNum} USDT submitted! 🚀`);
-      setSubTab("history");
-    }, 800);
+        status: "Pending",
+      },
+      ...prev,
+    ]);
+    if (widgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {}
+    }
+    setTurnstileToken(null);
+    setWithdrawAddress("");
+    closeSheet();
+    onNotify?.(`Withdrawal of ${amount.toFixed(2)} USDT submitted!`);
   };
-
-  const filteredTransactions = transactions.filter((tx) => {
-    if (historyFilter === "all") return true;
-    return tx.type === historyFilter;
-  });
 
   return (
     <div className="flex flex-col gap-3.5 px-3 pb-8 select-none">
-      {/* Particle Burst Overlay */}
-      {particles.length > 0 && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center">
-          {particles.map((p) => (
-            <span
-              key={p.id}
-              className="absolute text-2xl select-none"
-              style={
-                {
-                  "--dx": p.dx,
-                  "--dy": p.dy,
-                  animation: "particle-burst 1s cubic-bezier(0.1, 0.9, 0.2, 1) forwards",
-                } as React.CSSProperties
-              }
-            >
-              {p.emoji}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {/* Top Header */}
+      {/* Top iOS Header */}
       <div className="flex items-center justify-between pt-1">
         <button
           type="button"
           onClick={onBack}
-          className="flex h-10 w-10 items-center justify-center rounded-2xl border-b-4 border-[#0F1622] bg-[#1A2533] text-white shadow-md transition-all duration-150 active:translate-y-1 active:border-b-0 hover:bg-[#223042]"
+          className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white/12 text-white shadow-md backdrop-blur-xl transition-transform active:scale-95 hover:bg-white/20 cursor-pointer"
           aria-label="Back to home"
         >
           <IconChevronRight className="h-5 w-5 rotate-180" />
         </button>
 
         <div className="text-center">
-          <h2 className="text-lg font-black tracking-wide text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
-            My Crypto Wallet
+          <h2 className="text-lg font-bold tracking-tight text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)]">
+            {tr("Wallet", "Кошелёк")}
           </h2>
-          <span className="flex items-center justify-center gap-1 text-[10px] font-extrabold text-[#58CC02]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#58CC02] animate-pulse" />
-            TON Blockchain Mainnet
+          <span className="flex items-center justify-center gap-1 text-[10px] font-semibold text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            {tr("TON Network", "Сеть TON")}
           </span>
         </div>
 
-        <div className="flex h-10 w-10 items-center justify-center rounded-2xl border-b-4 border-[#0F1622] bg-[#1A2533] text-amber-300 shadow-md">
+        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white/12 text-gold-300 shadow-md backdrop-blur-xl">
           <IconWallet className="h-5 w-5" />
         </div>
       </div>
 
-      {/* Balance & Status Hero Card (Duolingo 3D Chunky Gamified Card) */}
-      <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-[#182635] via-[#121B26] to-[#0D151E] p-4 shadow-2xl backdrop-blur-md">
-        <div className="pointer-events-none absolute -right-6 -top-6 h-32 w-32 rounded-full bg-amber-400/10 blur-2xl" />
+      {/* Total Net Balance Card (iPhone Frosted Glass) */}
+      <div className="relative overflow-hidden rounded-[28px] bg-white/12 p-5 shadow-[0_20px_44px_rgba(0,0,0,0.35)] backdrop-blur-2xl">
+        <div
+          aria-hidden
+          className="pointer-events-none z-0 absolute -right-8 -top-8 h-36 w-36 rounded-full bg-emerald-400/20 blur-3xl"
+        />
 
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Total Net Balance
-          </span>
-          <span className="rounded-full bg-[#58CC02]/20 border border-[#58CC02]/30 px-2.5 py-0.5 text-[10px] font-black uppercase text-[#58CC02]">
-            🟢 100% Synced
-          </span>
-        </div>
-
-        <div className="mt-2 flex items-baseline gap-2">
-          <img
-            src={goldCoin}
-            alt=""
-            className="h-7 w-7 self-center drop-shadow-[0_0_10px_rgba(255,201,60,0.5)]"
+        {/* Soft translucent white curved shape clipped inside card, sitting behind Staked in Miners */}
+        <svg
+          aria-hidden
+          viewBox="0 0 400 220"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 z-0 h-full w-full"
+        >
+          <defs>
+            <linearGradient id="wallet-card-wave" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="rgba(255,255,255,0.16)" />
+              <stop offset="100%" stopColor="rgba(255,255,255,0.04)" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M278 0 C274 72, 304 132, 400 186 L400 0 Z"
+            fill="url(#wallet-card-wave)"
           />
-          <span className="text-3xl font-black tracking-tight text-white drop-shadow">
-            <AnimatedCounter value={currentCoins} duration={600} />
+        </svg>
+
+        <div className="relative z-10 flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/70">
+            {tr("Total Net Balance", "Общий баланс")}
           </span>
-          <span className="text-xs font-bold text-slate-400">Coins</span>
+          <span className="rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+            {tr("Synced", "Синхронизировано")}
+          </span>
         </div>
 
-        <p className="mt-0.5 text-sm font-extrabold text-amber-400">
-          ≈ ${formatUsdt(currentUsdt)} USDT
-        </p>
+        <div className="relative z-10 mt-2.5 flex items-center gap-2.5">
+          <img
+            src={usdtLogo}
+            alt="USDT"
+            className="h-8 w-8 shrink-0 drop-shadow-[0_4px_10px_rgba(0,0,0,0.35)]"
+          />
+          <span className="tabular-nums text-[32px] font-bold leading-none tracking-tight text-white">
+            {formatUsdt(currentUsdt, 5)}
+          </span>
+          <span className="self-end pb-0.5 text-xs font-bold text-white/75">USDT</span>
+        </div>
 
-        {/* 2 Sub-metric capsules */}
-        <div className="mt-3.5 grid grid-cols-2 gap-2">
-          <div className="rounded-2xl border border-white/10 border-b-2 border-b-black/30 bg-[#16212D] p-2.5 shadow-sm">
-            <span className="text-[10px] font-black uppercase text-slate-400">
-              Available to Withdraw
+        <div className="relative z-10 mt-4 grid grid-cols-2 gap-2.5">
+          <div className="rounded-2xl bg-[#101830] p-3 shadow-sm">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-white/60">
+              {tr("Available to Withdraw", "Доступно к выводу")}
             </span>
-            <p className="mt-0.5 text-sm font-black text-emerald-400">
-              ${formatUsdt(currentUsdt)} USDT
+            <p className="mt-0.5 tabular-nums text-sm font-bold text-emerald-300">
+              ${formatUsdt(currentUsdt, currentUsdt === 0 ? 2 : 5)}
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/10 border-b-2 border-b-black/30 bg-[#16212D] p-2.5 shadow-sm">
-            <span className="text-[10px] font-black uppercase text-slate-400">
-              Staked in Miners
+          <div className="rounded-2xl bg-[#101830] p-3 shadow-sm">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-white/60">
+              {tr("Deposit Balance", "Баланс депозита")}
             </span>
-            <p className="mt-0.5 text-sm font-black text-sky-400">
-              35.00 USDT
+            <p className="mt-0.5 tabular-nums text-sm font-bold text-sky-300">
+              {formatUsdt(depositBalanceUsdt, depositBalanceUsdt === 0 ? 2 : 5)} USDT
             </p>
           </div>
         </div>
       </div>
 
-      {/* TON Web3 Wallet Connection Card */}
-      <div className="rounded-3xl border border-white/10 border-b-4 border-b-black/40 bg-[#121A24]/90 p-3.5 shadow-xl backdrop-blur-md">
-        {connectedWallet ? (
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0088cc]/20 border border-[#0088cc]/40 text-xl shadow-inner">
-                💎
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-black text-white">
-                    {connectedWallet.name}
-                  </span>
-                  <span className="h-2 w-2 rounded-full bg-[#58CC02] animate-ping" />
-                </div>
-                <p className="font-mono text-xs text-slate-300">
-                  {connectedWallet.address}
-                </p>
-              </div>
-            </div>
+      {/* Top Action Buttons: 1. Withdraw, 2. Deposit */}
+      <div className="grid grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => openSheet("withdraw")}
+          className="flex items-center justify-center gap-2 rounded-full bg-[#007AFF] py-3.5 px-5 text-sm font-bold text-white shadow-[inset_0_3px_8px_rgba(255,255,255,0.38)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] cursor-pointer"
+        >
+          <IconWithdraw className="h-4 w-4" strokeWidth={2.4} />
+          <span>{tr("Withdraw", "Вывод")}</span>
+        </button>
 
-            <button
-              type="button"
-              onClick={handleDisconnectWallet}
-              className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-1.5 text-xs font-black text-rose-300 hover:bg-rose-500/25 active:scale-95 transition-all"
-            >
-              Disconnect
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">💎</span>
+        <button
+          type="button"
+          onClick={() => openSheet("deposit")}
+          className="flex items-center justify-center gap-2 rounded-full bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-3.5 px-5 text-sm font-bold text-navy-950 shadow-[inset_0_3px_8px_rgba(255,255,255,0.45),inset_0_-3px_8px_rgba(217,119,6,0.28)] transition-all duration-150 hover:brightness-105 active:scale-[0.97] cursor-pointer"
+        >
+          <IconDeposit className="h-4 w-4" strokeWidth={2.4} />
+          <span>{tr("Deposit", "Пополнить")}</span>
+        </button>
+      </div>
+
+      {/* 2 Stat Boxes: Coin 252 & Withdraw Total with Blue Underglow */}
+      <div className="relative grid grid-cols-2 gap-3">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -bottom-3 left-3 z-0 h-20 w-36 rounded-full bg-[#38bdf8]/55 blur-2xl"
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute -bottom-3 right-3 z-0 h-20 w-36 rounded-full bg-[#3b82f6]/60 blur-2xl"
+        />
+
+        <div className="relative z-10 overflow-hidden rounded-[24px] bg-white/12 p-4 shadow-[0_14px_30px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
+          <div
+            aria-hidden
+            className="pointer-events-none -z-10 absolute -bottom-5 left-1/2 h-16 w-28 -translate-x-1/2 rounded-full bg-sky-400/45 blur-xl"
+          />
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-white/70">
+            {tr("Coin", "Монеты")}
+          </span>
+          <p className="mt-1 flex items-baseline gap-1.5 tabular-nums text-2xl font-bold leading-none text-white">
+            <span>252</span>
+            <span className="text-xs font-bold text-sky-300">= 0.02%</span>
+          </p>
+        </div>
+
+        <div className="relative z-10 overflow-hidden rounded-[24px] bg-white/12 p-4 shadow-[0_14px_30px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
+          <div
+            aria-hidden
+            className="pointer-events-none -z-10 absolute -bottom-5 left-1/2 h-16 w-28 -translate-x-1/2 rounded-full bg-blue-500/45 blur-xl"
+          />
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-white/70">
+            {tr("Withdraw Total", "Всего выведено")}
+          </span>
+          <p className="mt-1 flex items-baseline gap-1 tabular-nums text-2xl font-bold leading-none text-white">
+            <span>{totalWithdrawn.toFixed(2)}</span>
+            <span className="text-[11px] font-semibold text-white/70">USDT</span>
+          </p>
+        </div>
+      </div>
+
+      {/* Fund History Section Heading */}
+      <div className="px-1 pt-1">
+        <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-white/75">
+          {tr("Fund History", "История операций")}
+        </h3>
+      </div>
+
+      {/* Fund History List Card */}
+      <div className="overflow-hidden rounded-[26px] bg-white/10 px-4 py-1 shadow-[0_16px_36px_rgba(0,0,0,0.3)] backdrop-blur-2xl divide-y divide-white/10">
+        {history.map((item) => {
+          const isPositive = item.type !== "withdraw";
+          return (
+            <div key={item.id} className="flex items-center justify-between py-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                    item.type === "deposit"
+                      ? "bg-emerald-400/20 text-emerald-300"
+                      : item.type === "withdraw"
+                      ? "bg-sky-400/20 text-sky-300"
+                      : item.type === "referral"
+                      ? "bg-amber-400/20 text-amber-300"
+                      : "bg-violet-400/20 text-violet-300"
+                  }`}
+                >
+                  {item.type === "deposit" ? (
+                    <IconDeposit className="h-4 w-4" />
+                  ) : item.type === "withdraw" ? (
+                    <IconWithdraw className="h-4 w-4" />
+                  ) : item.type === "referral" ? (
+                    <IconReferral className="h-4 w-4" />
+                  ) : (
+                    <IconPickaxe className="h-4 w-4" />
+                  )}
+                </div>
+
                 <div>
-                  <h4 className="text-xs sm:text-sm font-black text-white">
-                    Connect Web3 TON Wallet
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Required for automated 1-click payouts
+                  <p className="text-xs font-bold text-white">{item.title}</p>
+                  <p className="text-[10px] font-medium text-white/60">
+                    {item.date} • {item.status}
                   </p>
                 </div>
               </div>
-              <span className="rounded-full bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 text-[10px] font-black text-amber-300">
-                Recommended
+
+              <span
+                className={`tabular-nums text-xs font-bold ${
+                  isPositive ? "text-emerald-300" : "text-white"
+                }`}
+              >
+                {isPositive ? "+" : "-"}
+                {item.amountUsdt.toFixed(2)} USDT
               </span>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowWalletModal(true)}
-              className="group relative flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0098EA] border-b-[4px] border-[#006ca7] py-2.5 px-4 font-black uppercase tracking-wider text-white shadow-md active:translate-y-1 active:border-b-0 hover:brightness-110 transition-all text-xs sm:text-sm"
-            >
-              <span>💎</span>
-              <span>Connect TON Wallet</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Duolingo Style 3D Pill Tabs: Deposit / Withdraw / History */}
-      <div className="relative flex justify-center gap-1.5 rounded-2xl border border-white/5 bg-[#121A24]/90 p-1.5 backdrop-blur-sm shadow-inner">
-        {/* Sliding 3D Green Pill Indicator */}
-        <div
-          className={`pointer-events-none absolute bottom-1.5 top-1.5 w-[calc(33.333%-4px)] rounded-xl border-b-4 border-[#469E00] bg-[#58CC02] shadow-[0_3px_12px_rgba(88,204,2,0.35)] transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
-            subTab === "deposit"
-              ? "left-1.5"
-              : subTab === "withdraw"
-              ? "left-[calc(33.333%+1px)]"
-              : "left-[calc(66.666%+0.5px)]"
-          }`}
-        />
-
-        {(
-          [
-            { id: "deposit", label: "Deposit" },
-            { id: "withdraw", label: "Withdraw" },
-            { id: "history", label: "History" },
-          ] as const
-        ).map(({ id, label }) => {
-          const active = subTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSubTab(id)}
-              className={`relative z-10 flex-1 rounded-xl py-2 text-xs font-black transition-colors duration-200 active:scale-95 ${
-                active ? "text-[#0A1A05]" : "text-slate-300 hover:text-white"
-              }`}
-            >
-              {label}
-            </button>
           );
         })}
       </div>
 
-      {/* ===================== TAB 1: DEPOSIT ===================== */}
-      {subTab === "deposit" && (
-        <div className="flex flex-col gap-3.5">
-          {/* Currency Selector */}
-          <div className="flex gap-2">
-            {(["USDT", "TON"] as const).map((curr) => {
-              const active = depositCurrency === curr;
-              return (
-                <button
-                  key={curr}
-                  type="button"
-                  onClick={() => setDepositCurrency(curr)}
-                  className={`flex-1 rounded-2xl py-2.5 px-3 text-xs font-black transition-all ${
-                    active
-                      ? "border-2 border-amber-400 border-b-4 border-b-amber-600 bg-amber-500/20 text-white shadow"
-                      : "border border-white/10 bg-[#141E2A] text-slate-300 hover:bg-[#1A2637]"
-                  }`}
-                >
-                  {curr === "USDT" ? "💎 USDT (TON Jetton)" : "💎 TON (Native)"}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Deposit QR & Address Card */}
-          <div className="rounded-3xl border border-white/10 bg-[#141E2A] p-4 text-center shadow-lg">
-            <p className="text-xs font-black uppercase tracking-wider text-slate-300">
-              Your {depositCurrency} Deposit Address
-            </p>
-
-            {/* Stylized QR Code Graphic */}
-            <div className="my-3 flex justify-center">
-              <div className="relative h-36 w-36 rounded-2xl border-2 border-amber-400/50 bg-white p-2.5 shadow-[0_0_20px_rgba(255,201,60,0.25)] flex items-center justify-center">
-                {/* SVG QR Code Simulation */}
-                <svg viewBox="0 0 100 100" className="h-full w-full">
-                  <rect x="0" y="0" width="100" height="100" fill="white" />
-                  {/* Top Left Finder */}
-                  <rect x="5" y="5" width="30" height="30" fill="#070b1a" rx="4" />
-                  <rect x="10" y="10" width="20" height="20" fill="white" rx="2" />
-                  <rect x="15" y="15" width="10" height="10" fill="#070b1a" rx="2" />
-                  {/* Top Right Finder */}
-                  <rect x="65" y="5" width="30" height="30" fill="#070b1a" rx="4" />
-                  <rect x="70" y="10" width="20" height="20" fill="white" rx="2" />
-                  <rect x="75" y="15" width="10" height="10" fill="#070b1a" rx="2" />
-                  {/* Bottom Left Finder */}
-                  <rect x="5" y="65" width="30" height="30" fill="#070b1a" rx="4" />
-                  <rect x="10" y="70" width="20" height="20" fill="white" rx="2" />
-                  <rect x="15" y="75" width="10" height="10" fill="#070b1a" rx="2" />
-                  {/* Data Matrix Dots */}
-                  <rect x="42" y="12" width="6" height="6" fill="#070b1a" />
-                  <rect x="52" y="22" width="6" height="6" fill="#070b1a" />
-                  <rect x="42" y="32" width="6" height="6" fill="#070b1a" />
-                  <rect x="42" y="42" width="16" height="16" fill="#0098EA" rx="3" />
-                  <rect x="15" y="45" width="8" height="8" fill="#070b1a" />
-                  <rect x="70" y="45" width="8" height="8" fill="#070b1a" />
-                  <rect x="45" y="70" width="10" height="10" fill="#070b1a" />
-                  <rect x="70" y="70" width="12" height="12" fill="#070b1a" />
-                </svg>
-              </div>
-            </div>
-
-            {/* Address pill & Copy Button */}
-            <div className="flex items-center gap-2 rounded-2xl bg-navy-950/90 border border-white/10 p-2">
-              <span className="flex-1 truncate font-mono text-xs font-bold text-amber-300">
-                {DEMO_DEPOSIT_ADDRESS}
-              </span>
-              <button
-                type="button"
-                onClick={handleCopyDepositAddress}
-                className="flex items-center gap-1 rounded-xl bg-[#58CC02] border-b-2 border-[#3D8C00] px-3 py-1.5 text-xs font-black text-black active:scale-95 shadow"
-              >
-                {copiedDeposit ? (
-                  <>
-                    <IconCheck className="h-4 w-4" />
-                    <span>Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <IconCopy className="h-4 w-4" />
-                    <span>Copy</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <p className="mt-2 text-[11px] font-medium text-slate-400">
-              Only send <span className="text-amber-300 font-bold">{depositCurrency}</span> to this address. Minimum: 5 {depositCurrency}.
-            </p>
-          </div>
-
-          {/* Quick Demo Deposit Simulator */}
-          <div className="rounded-3xl border border-white/10 bg-[#121A24]/90 p-3.5 shadow-lg">
-            <span className="text-xs font-black uppercase tracking-wider text-slate-300">
-              ⚡ Test Quick Deposit (Demo Simulator)
-            </span>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Instantly top-up mock balance to purchase mining machines:
-            </p>
-
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
-              {[10, 50, 100].map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => handleSimulateDeposit(amt)}
-                  className="rounded-2xl border border-white/10 border-b-4 border-b-[#0B121A] bg-[#141E2A] py-2.5 px-2 text-center font-black text-white hover:bg-[#1A2637] active:translate-y-1 active:border-b-0 shadow-sm transition-all"
-                >
-                  <span className="block text-xs text-amber-300">+{amt} USDT</span>
-                  <span className="block text-[10px] text-slate-400">+{(amt * 100).toLocaleString()} Coins</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ===================== TAB 2: WITHDRAW ===================== */}
-      {subTab === "withdraw" && (
-        <form onSubmit={handleWithdrawSubmit} className="flex flex-col gap-3.5">
-          {/* Destination Address Field */}
-          <div className="rounded-3xl border border-white/10 bg-[#141E2A] p-3.5 shadow-lg">
-            <label className="text-xs font-black uppercase tracking-wider text-slate-300">
-              Destination TON Address
-            </label>
-            <div className="mt-1.5 flex items-center gap-2 rounded-2xl bg-navy-950/90 border border-white/10 p-2">
-              <input
-                type="text"
-                placeholder="Paste TON or USDT address (EQ...)"
-                value={withdrawAddress}
-                onChange={(e) => setWithdrawAddress(e.target.value)}
-                className="flex-1 bg-transparent text-xs font-mono font-bold text-white placeholder-slate-500 focus:outline-none"
-              />
-              {connectedWallet && (
-                <button
-                  type="button"
-                  onClick={() => setWithdrawAddress(connectedWallet.address)}
-                  className="rounded-xl bg-amber-400/20 border border-amber-400/30 px-2 py-1 text-[10px] font-black text-amber-300 whitespace-nowrap active:scale-95"
-                >
-                  Use Connected
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Amount Field with Presets */}
-          <div className="rounded-3xl border border-white/10 bg-[#141E2A] p-3.5 shadow-lg">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-black uppercase tracking-wider text-slate-300">
-                Withdraw Amount (USDT)
-              </label>
-              <span className="text-[11px] font-bold text-slate-400">
-                Max: ${formatUsdt(currentUsdt)} USDT
-              </span>
-            </div>
-
-            <div className="mt-1.5 flex items-center gap-2 rounded-2xl bg-navy-950/90 border border-white/10 p-2">
-              <input
-                type="number"
-                step="any"
-                min="1"
-                placeholder="0.00"
-                value={withdrawAmount}
-                onChange={(e) => setWithdrawAmount(e.target.value)}
-                className="flex-1 bg-transparent text-base font-black text-white placeholder-slate-500 focus:outline-none"
-              />
-              <span className="text-xs font-black text-amber-400">USDT</span>
-              <button
-                type="button"
-                onClick={() => setWithdrawAmount(currentUsdt.toFixed(2))}
-                className="rounded-xl bg-[#58CC02] border-b-2 border-[#3D8C00] px-2.5 py-1 text-xs font-black text-black active:scale-95 shadow"
-              >
-                MAX
-              </button>
-            </div>
-
-            {/* Quick percentage chips */}
-            <div className="mt-2.5 flex gap-2">
-              {[25, 50, 75, 100].map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  onClick={() => setWithdrawAmount(((currentUsdt * pct) / 100).toFixed(2))}
-                  className="flex-1 rounded-xl border border-white/10 bg-navy-950/80 py-1.5 text-[11px] font-black text-slate-300 hover:text-white active:scale-95"
-                >
-                  {pct}%
-                </button>
-              ))}
-            </div>
-
-            {/* Fee summary */}
-            <div className="mt-3 pt-2.5 border-t border-white/10 flex items-center justify-between text-xs text-slate-400">
-              <span>Network Fee</span>
-              <span className="font-bold text-slate-200">0.10 USDT</span>
-            </div>
-            <div className="mt-1 flex items-center justify-between text-xs font-bold text-white">
-              <span>Estimated Arrival</span>
-              <span className="text-emerald-400">~2 minutes</span>
-            </div>
-          </div>
-
-          {/* Submit Withdraw Button (Duolingo 3D Chunky Style) */}
-          <button
-            type="submit"
-            disabled={isSubmittingWithdraw}
-            className="group relative flex w-full items-center justify-center gap-2 rounded-2xl bg-[#58CC02] border-b-[5px] border-[#3D8C00] py-3.5 px-6 font-black uppercase tracking-wider text-white shadow-[0_8px_24px_rgba(88,204,2,0.45)] transition-all active:translate-y-1 active:border-b-0 hover:brightness-110 focus-visible:outline-none cursor-pointer disabled:opacity-60"
-          >
-            <span className="text-lg">💸</span>
-            <span className="text-sm sm:text-base">
-              {isSubmittingWithdraw ? "Processing..." : "Withdraw Funds"}
-            </span>
-          </button>
-        </form>
-      )}
-
-      {/* ===================== TAB 3: TRANSACTION HISTORY ===================== */}
-      {subTab === "history" && (
-        <div className="flex flex-col gap-3">
-          {/* Filter Chips */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {(
-              [
-                { id: "all", label: "All" },
-                { id: "mining", label: "Mining" },
-                { id: "deposit", label: "Deposits" },
-                { id: "withdraw", label: "Withdrawals" },
-              ] as const
-            ).map(({ id, label }) => {
-              const active = historyFilter === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setHistoryFilter(id)}
-                  className={`rounded-full px-3 py-1 text-xs font-extrabold transition-all ${
-                    active
-                      ? "bg-[#58CC02] text-white shadow-[0_2px_8px_rgba(88,204,2,0.4)]"
-                      : "border border-white/10 bg-[#141E2A] text-slate-300 hover:text-white"
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* History Items: Directly on the background (no outer black box) */}
-          <div className="flex flex-col gap-2.5">
-            {filteredTransactions.map((tx) => {
-              const isPlus = tx.type === "deposit" || tx.type === "mining" || tx.type === "referral";
-              return (
-                <div
-                  key={tx.id}
-                  className="flex items-center justify-between rounded-2xl border border-white/10 border-b-4 border-b-[#0B121A] bg-[#141E2A] p-3 shadow-sm hover:bg-[#1A2637] transition-all"
-                >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg ${
-                        tx.type === "deposit"
-                          ? "bg-emerald-500/20 text-emerald-400"
-                          : tx.type === "withdraw"
-                          ? "bg-sky-500/20 text-sky-400"
-                          : tx.type === "mining"
-                          ? "bg-amber-500/20 text-amber-400"
-                          : "bg-purple-500/20 text-purple-400"
-                      }`}
-                    >
-                      {tx.type === "deposit" ? (
-                        <IconDeposit className="h-5 w-5" />
-                      ) : tx.type === "withdraw" ? (
-                        <IconWithdraw className="h-5 w-5" />
-                      ) : tx.type === "mining" ? (
-                        <IconPickaxe className="h-5 w-5" />
-                      ) : (
-                        <IconReferral className="h-5 w-5" />
-                      )}
-                    </div>
-
-                    <div>
-                      <h4 className="text-xs sm:text-sm font-black text-white">
-                        {tx.title}
-                      </h4>
-                      <div className="flex items-center gap-2 mt-0.5">
-                        <span className="text-[10px] text-slate-400">{tx.date}</span>
-                        {tx.txHash && (
-                          <span className="font-mono text-[9px] text-slate-500">
-                            {tx.txHash}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-right">
-                    <span
-                      className={`block text-xs sm:text-sm font-black ${
-                        isPlus ? "text-emerald-400" : "text-slate-200"
-                      }`}
-                    >
-                      {isPlus ? "+" : "-"}
-                      {tx.amountUsdt ? `${tx.amountUsdt.toFixed(2)} USDT` : `${tx.amountCoins} Coins`}
-                    </span>
-                    <span
-                      className={`inline-block mt-0.5 rounded-full px-2 py-0.2 text-[9px] font-black uppercase ${
-                        tx.status === "completed"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-amber-500/20 text-amber-300"
-                      }`}
-                    >
-                      {tx.status}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Wallet Connection Modal */}
-      {showWalletModal && (
+      {/* 2-Step Bottom Sheet Window (Order / Coin Select -> Auto Network + QR + Address + Min 3$) */}
+      {subView && (
         <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-navy-950/85 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
         >
-          <div className="relative w-full max-w-sm rounded-3xl border-2 border-white/20 bg-navy-900 p-5 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setShowWalletModal(false)}
-              className="absolute top-4 right-4 flex h-8 w-8 items-center justify-center rounded-full bg-navy-950 text-slate-400 hover:text-white"
-            >
-              ✕
-            </button>
+          <button
+            type="button"
+            aria-label="Close sheet"
+            onClick={closeSheet}
+            className="absolute inset-0 cursor-default"
+          />
 
-            <div className="text-center">
-              <span className="text-3xl">💎</span>
-              <h3 className="mt-2 text-lg font-black text-white">
-                Connect TON Wallet
-              </h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Choose your preferred TON wallet provider to connect to CryptoMine
-              </p>
-            </div>
+          <div
+            key={`${subView}-${sheetStep}`}
+            style={{
+              animation:
+                sheetPhase === "up"
+                  ? "sheet-slide-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                  : "sheet-slide-down 0.22s ease-in forwards",
+            }}
+            className="relative z-10 flex w-full max-w-md flex-col justify-between rounded-t-[32px] bg-[#e9eef5] px-5 pb-6 pt-3.5 text-slate-900 shadow-[0_-16px_48px_rgba(0,0,0,0.45)]"
+          >
+            <div>
+              {/* iOS Sheet Handle */}
+              <div className="mx-auto mb-4 h-1.5 w-11 rounded-full bg-slate-300" />
 
-            <div className="mt-4 flex flex-col gap-2">
-              {[
-                { name: "Telegram Wallet (@wallet)", icon: "✈️" },
-                { name: "Tonkeeper", icon: "🛡️" },
-                { name: "MyTonWallet", icon: "⚡" },
-                { name: "OKX / Bitget Wallet", icon: "🌐" },
-              ].map((w) => (
-                <button
-                  key={w.name}
-                  type="button"
-                  onClick={() => handleConnectWallet(w.name)}
-                  disabled={isConnecting}
-                  className="flex items-center justify-between rounded-2xl border border-white/10 border-b-4 border-b-black/50 bg-[#16212D] p-3 text-left font-black text-white hover:bg-[#1E2C3D] active:translate-y-1 active:border-b-0 transition-all cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-xl">{w.icon}</span>
-                    <span className="text-xs sm:text-sm">{w.name}</span>
+              {sheetStep === 1 ? (
+                /* STEP 1: Select one of 5 coins & tap Next */
+                <div className="flex flex-col gap-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-lg font-bold text-slate-900">
+                        {subView === "deposit"
+                          ? tr("Select Deposit Coin", "Выберите монету для депозита")
+                          : tr("Select Withdraw Coin", "Выберите монету для вывода")}
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        {tr("Choose a coin to continue", "Выберите монету для продолжения")}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={closeSheet}
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                    >
+                      ✕
+                    </button>
                   </div>
-                  <span className="text-slate-400 text-xs">➔</span>
-                </button>
-              ))}
+
+                  {/* 5 Coin Options */}
+                  <div className="flex flex-col gap-2.5">
+                    {SUPPORTED_COINS.map((coin) => {
+                      const active = selectedCoin.id === coin.id;
+                      return (
+                        <button
+                          key={coin.id}
+                          type="button"
+                          onClick={() => setSelectedCoinId(coin.id)}
+                          className={`flex items-center justify-between rounded-2xl px-3.5 py-3 text-left transition-all cursor-pointer ${
+                            active
+                              ? "bg-[#007AFF]/12 ring-1.5 ring-[#007AFF]"
+                              : "bg-white/65 hover:bg-white/90"
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={coin.logo}
+                              alt={coin.symbol}
+                              className="h-9 w-9 shrink-0 object-contain"
+                            />
+                            <div>
+                              <p className="text-sm font-bold text-slate-900">{coin.symbol}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {coin.name}
+                                {subView === "withdraw" && (
+                                  <span className="ml-1.5 font-semibold text-amber-700">
+                                    • {tr("Min Withdraw", "Мин. вывод")} {coin.minWithdraw}$
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-slate-600 shadow-xs">
+                              {coin.network}
+                            </span>
+                            <span
+                              className={`flex h-5 w-5 items-center justify-center rounded-full ${
+                                active ? "bg-[#007AFF] text-white" : "bg-slate-200 text-transparent"
+                              }`}
+                            >
+                              <IconCheck className="h-3 w-3" strokeWidth={3} />
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* STEP 2: Auto-selected Coin & Network + QR + Address + Min Deposit 3$ */
+                <div className="flex flex-col gap-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => transitionToStep(1)}
+                        className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                        aria-label="Back to coin list"
+                      >
+                        <IconChevronRight className="h-4 w-4 rotate-180" />
+                      </button>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-base font-bold text-slate-900">
+                            {selectedCoin.symbol}
+                          </span>
+                          <span className="rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 text-[11px] font-bold text-[#007AFF]">
+                            {selectedCoin.network}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {subView === "deposit"
+                            ? tr("Deposit", "Депозит")
+                            : tr("Withdraw", "Вывод")}{" "}
+                          • {tr("Auto Network", "Авто-сеть")}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Corner Minimum badge */}
+                    <span className="rounded-full bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-700">
+                      {subView === "deposit"
+                        ? tr("Minimum Deposit 3$", "Мин. депозит 3$")
+                        : `${tr("Min Withdraw", "Мин. вывод")} ${selectedCoin.minWithdraw}$`}
+                    </span>
+                  </div>
+
+                  {subView === "deposit" ? (
+                    <>
+                      {/* Real Relay.link QR Code */}
+                      <div className="flex justify-center py-2">
+                        <div className="flex h-44 w-44 items-center justify-center rounded-3xl bg-slate-50 p-3 shadow-inner ring-1 ring-slate-200/80">
+                          {depositLoading ? (
+                            <div className="flex flex-col items-center gap-2 text-center">
+                              <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#007AFF] border-t-transparent" />
+                              <span className="text-[11px] font-medium text-slate-500">
+                                {tr("Fetching address...", "Получение адреса...")}
+                              </span>
+                            </div>
+                          ) : depositError ? (
+                            <div className="flex flex-col items-center gap-2 px-2 text-center">
+                              <span className="text-[11px] font-semibold text-rose-600">
+                                {depositError}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDepositRetryKey((k) => k + 1)}
+                                className="rounded-full bg-[#007AFF] px-3 py-1 text-[11px] font-bold text-white cursor-pointer"
+                              >
+                                {tr("Retry", "Повторить")}
+                              </button>
+                            </div>
+                          ) : (
+                            <img
+                              src={depositQrUrl}
+                              alt={`${selectedCoin.symbol} Deposit QR Code`}
+                              className="h-full w-full rounded-2xl object-contain"
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Real Relay.link Deposit Address + Copy */}
+                      <div>
+                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          {selectedCoin.symbol} ({selectedCoin.network}) {tr("Address", "Адрес")}
+                        </p>
+                        <div className="flex items-center gap-2 rounded-2xl bg-slate-100 p-3">
+                          <span className="flex-1 truncate font-mono text-xs font-semibold text-slate-800">
+                            {depositLoading
+                              ? tr("Generating Relay.link address...", "Генерация адреса Relay.link...")
+                              : depositError
+                                ? tr("Unavailable", "Недоступно")
+                                : depositAddress}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!depositAddress}
+                            onClick={handleCopyAddress}
+                            className="flex items-center gap-1 rounded-full bg-[#007AFF] px-4 py-2 text-xs font-bold text-white active:scale-95 disabled:opacity-45 cursor-pointer"
+                          >
+                            {copied ? (
+                              <IconCheck className="h-3.5 w-3.5" />
+                            ) : (
+                              <IconCopy className="h-3.5 w-3.5" />
+                            )}
+                            <span>{copied ? tr("Copied", "Готово") : tr("Copy", "Копия")}</span>
+                          </button>
+                        </div>
+                        {depositAddress && !depositError && (
+                          <div className="mt-2.5 flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-500">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                depositStatus === "pending"
+                                  ? "animate-ping bg-amber-500"
+                                  : "animate-pulse bg-[#007AFF]"
+                              }`}
+                            />
+                            <span>
+                              {depositStatus === "pending"
+                                ? tr("Confirming deposit on network...", "Подтверждение депозита в сети...")
+                                : tr(
+                                    "Waiting for deposit • Auto-credits on arrival",
+                                    "Ожидание депозита • Авто-зачисление",
+                                  )}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <form onSubmit={handleWithdrawSubmit} className="flex flex-col gap-3.5 pt-1">
+                      {/* Total Withdraw Balance Box */}
+                      <div className="flex items-center justify-between rounded-2xl bg-slate-100 px-4 py-3.5">
+                        <span className="text-xs font-semibold text-slate-500">
+                          {tr("Total Withdraw Balance", "Доступно для вывода")}
+                        </span>
+                        <span className="tabular-nums text-base font-extrabold text-slate-900">
+                          {formatUsdt(currentUsdt)} USDT
+                        </span>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          {tr("Destination Address", "Адрес получателя")}
+                        </label>
+                        <input
+                          type="text"
+                          placeholder={`${tr("Enter", "Введите адрес")} ${selectedCoin.symbol} (${selectedCoin.network})`}
+                          value={withdrawAddress}
+                          onChange={(e) => setWithdrawAddress(e.target.value)}
+                          className="mt-1.5 w-full rounded-2xl bg-slate-100 px-4 py-3 text-xs font-mono text-slate-900 placeholder-slate-400 outline-none"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={!turnstileToken}
+                        className="mt-1 rounded-full bg-[#007AFF] py-3.5 text-sm font-bold text-white hover:brightness-110 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                      >
+                        {tr("Confirm Withdraw", "Подтвердить вывод")}
+                      </button>
+
+                      {/* Cloudflare Turnstile CAPTCHA widget below Confirm Withdraw */}
+                      <div className="flex justify-center pt-1">
+                        <div ref={turnstileRef} />
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
             </div>
 
-            <p className="mt-4 text-center text-[10px] text-slate-500">
-              By connecting, you agree to CryptoMine Terms & On-chain Security rules.
-            </p>
+            {sheetStep === 1 && (
+              <button
+                type="button"
+                onClick={() => transitionToStep(2)}
+                className="mt-4 flex w-full items-center justify-center rounded-full bg-[#007AFF] py-3.5 text-sm font-bold text-white hover:brightness-110 active:scale-[0.98] cursor-pointer"
+              >
+                {tr("Next", "Далее")}
+              </button>
+            )}
           </div>
         </div>
       )}

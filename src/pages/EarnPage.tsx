@@ -5,8 +5,6 @@ import {
   IconCopy,
   IconKebab,
   IconShare,
-  IconTrophy,
-  IconUsers,
 } from "../components/icons";
 import { LEADERBOARD_DATA, type LeaderboardPeriod } from "../config/leaderboard";
 import {
@@ -17,11 +15,13 @@ import {
 import medal1 from "../assets/medal-1.png";
 import medal2 from "../assets/medal-2.png";
 import medal3 from "../assets/medal-3.png";
-import goldCoin from "../assets/gold-coin.png";
-import actionReferral from "../assets/action-referral.webp";
+import usdtLogo from "../assets/usdt-logo.png";
 import { openExternalLink } from "../telegram/useTelegram";
 import { useTelegramUser } from "../telegram/useTelegramUser";
 import { AnimatedCounter } from "../components/AnimatedCounter";
+import { useLang } from "../i18n/LanguageContext";
+import { Sticker } from "../stickers/Sticker";
+import { trophy, gift } from "../stickers/icons";
 
 export type EarnSubTab = "leaderboard" | "referral";
 
@@ -72,22 +72,25 @@ function RankBadge({ rank }: { rank: number }) {
     );
   }
   return (
-    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 border-b-2 border-b-black/50 bg-[#1A2534] text-xs font-black text-slate-200 shadow-inner">
+    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-xs font-black text-slate-200">
       {rank}
     </div>
   );
 }
 
 export default function EarnPage({
-  initialSubTab = "leaderboard",
+  initialSubTab = "referral",
   onBack,
   onNotify,
+  onReferralEarned,
 }: {
   initialSubTab?: EarnSubTab;
   onBack: () => void;
   onNotify?: (message: string) => void;
+  onReferralEarned?: () => void;
 }) {
   const user = useTelegramUser();
+  const { tr } = useLang();
   const [subTab, setSubTab] = useState<EarnSubTab>(initialSubTab);
   const [period, setPeriod] = useState<LeaderboardPeriod>("daily");
   const [copied, setCopied] = useState(false);
@@ -109,8 +112,8 @@ export default function EarnPage({
       setCopied(true);
       onNotify?.("Referral link copied! 📋");
 
-      // Spawn 12 bursting golden particles & sparkles
-      const emojis = ["✨", "🪙", "⭐", "💎", "💰", "✨", "🪙", "🌟", "✨", "🪙", "⭐", "💎"];
+      // Spawn 12 bursting particles & sparkles
+      const emojis = ["✨", "💵", "⭐", "💎", "💰", "✨", "💵", "🌟", "✨", "💵", "⭐", "💎"];
       const newParticles: Particle[] = emojis.map((emoji, i) => {
         const angle = (Math.PI / 10) + (Math.PI * 4 / 5) * (i / (emojis.length - 1));
         const distance = 42 + Math.random() * 45;
@@ -137,46 +140,49 @@ export default function EarnPage({
 
   const handleShareTelegram = () => {
     const text = encodeURIComponent(
-      `⛏️ Join my CryptoMine squad! Use my referral link to get +${REFERRAL_CONFIG.bonusPerInvite.toLocaleString()} free coins:`,
+      `Join CryptoMine with my link to unlock +${REFERRAL_CONFIG.boxesPerInvite} Mystery Gift Box and ${REFERRAL_CONFIG.commissionRatePercent}% mining bonus:`,
     );
     const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${text}`;
     openExternalLink(shareUrl);
+    onReferralEarned?.();
   };
 
   const activeLeaderboard = LEADERBOARD_DATA[period];
 
   return (
     <div className="flex flex-col gap-3.5 px-3 pb-8">
-      {/* Top Header with Duolingo style chunky controls */}
+      {/* Top Header */}
       <div className="flex items-center justify-between pt-1">
         <button
           type="button"
           onClick={onBack}
-          className="flex h-10 w-10 items-center justify-center rounded-2xl border-b-4 border-[#0F1622] bg-[#1A2533] text-white shadow-md transition-all duration-150 active:translate-y-1 active:border-b-0 hover:bg-[#223042]"
+          className="flex h-10 w-10 items-center justify-center rounded-2xl border border-white/15 bg-navy-900/80 text-white shadow-md transition-all duration-150 active:scale-95 hover:bg-navy-800"
           aria-label="Back to home"
         >
           <IconChevronRight className="h-5 w-5 rotate-180" />
         </button>
 
         <h2 className="text-lg font-black tracking-wide text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
-          {subTab === "leaderboard" ? "Top Miners" : "Referral Hub"}
+          {subTab === "leaderboard"
+            ? tr("Top Miners", "Топ майнеров")
+            : tr("Referral Hub", "Рефералы")}
         </h2>
 
         <button
           type="button"
           onClick={() => onNotify?.("Options")}
-          className="flex h-10 w-10 items-center justify-center rounded-2xl border-b-4 border-[#0F1622] bg-[#1A2533] text-white shadow-md transition-all duration-150 active:translate-y-1 active:border-b-0 hover:bg-[#223042]"
+          className="flex h-10 w-10 items-center justify-center rounded-2xl border border-white/15 bg-navy-900/80 text-white shadow-md transition-all duration-150 active:scale-95 hover:bg-navy-800"
           aria-label="More options"
         >
           <IconKebab className="h-5 w-5" />
         </button>
       </div>
 
-      {/* Main Switcher: Duolingo Chunky 3D Dual Pill with Animated Slider */}
-      <div className="relative flex rounded-3xl border border-white/5 bg-[#121A24]/90 p-1.5 shadow-inner backdrop-blur-md">
-        {/* Animated 3D Sliding Pill */}
+      {/* Main Switcher: Flat Glass Dual Pill with Gold Slider */}
+      <div className="relative flex rounded-3xl border border-white/10 bg-navy-900/85 p-1.5 backdrop-blur-md">
+        {/* Animated Gold Sliding Pill */}
         <div
-          className={`pointer-events-none absolute bottom-1.5 top-1.5 w-[calc(50%-6px)] rounded-2xl border-b-4 border-[#469E00] bg-[#58CC02] shadow-[0_4px_16px_rgba(88,204,2,0.4)] transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
+          className={`pointer-events-none absolute bottom-1.5 top-1.5 w-[calc(50%-6px)] rounded-2xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 shadow-[0_4px_14px_rgba(255,201,60,0.3)] transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
             subTab === "leaderboard" ? "left-1.5" : "left-[calc(50%+1.5px)]"
           }`}
         />
@@ -184,33 +190,69 @@ export default function EarnPage({
         <button
           type="button"
           onClick={() => setSubTab("leaderboard")}
-          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-black transition-colors duration-200 active:scale-95 ${
-            subTab === "leaderboard" ? "text-[#0A1A05]" : "text-slate-400 hover:text-white"
+          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-2xl py-2 text-xs font-black transition-colors duration-200 active:scale-95 ${
+            subTab === "leaderboard" ? "text-navy-950" : "text-slate-400 hover:text-white"
           }`}
         >
-          <IconTrophy className="h-4 w-4" strokeWidth={2.5} />
-          <span>Leaderboard</span>
+          <div className="h-5 w-5 shrink-0">
+            <Sticker icon={trophy} />
+          </div>
+          <span>{tr("Leaderboard", "Рейтинг")}</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab("referral")}
-          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-black transition-colors duration-200 active:scale-95 ${
-            subTab === "referral" ? "text-[#0A1A05]" : "text-slate-400 hover:text-white"
+          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-2xl py-2 text-xs font-black transition-colors duration-200 active:scale-95 ${
+            subTab === "referral" ? "text-navy-950" : "text-slate-400 hover:text-white"
           }`}
         >
-          <IconUsers className="h-4 w-4" strokeWidth={2.5} />
-          <span>Referral</span>
+          <div className="h-5 w-5 shrink-0">
+            <Sticker icon={gift} />
+          </div>
+          <span>{tr("Referral", "Рефералы")}</span>
         </button>
       </div>
 
       {/* ===================== SUBTAB: LEADERBOARD ===================== */}
       {subTab === "leaderboard" && (
         <div className="flex flex-col gap-3">
-          {/* Time Filter Pills with Sliding 3D Pill Indicator */}
-          <div className="relative flex justify-center gap-1.5 rounded-2xl border border-white/5 bg-[#121A24]/90 p-1.5 backdrop-blur-sm">
-            {/* Sliding 3D Green Pill for Period */}
+          {/* Leaderboard Hero Card */}
+          <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-navy-900/75 p-4 shadow-xl backdrop-blur-md">
+            <div className="pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-[#FFD700]/15 blur-2xl" />
+            <div className="flex items-center gap-3">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-amber-400/25 bg-amber-400/15 p-1">
+                <Sticker
+                  icon={trophy}
+                  className="h-14 w-14 drop-shadow-[0_4px_12px_rgba(255,215,0,0.45)]"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded-full bg-[#FFD700]/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#FFD700]">
+                    🏆 {tr("Hall of Fame", "Зал славы")}
+                  </span>
+                  <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-black text-gold-300">
+                    {tr("Live", "Онлайн")}
+                  </span>
+                </div>
+                <h3 className="mt-1 text-base font-black text-white">
+                  {tr("Top Miners League", "Лига топ-майнеров")}
+                </h3>
+                <p className="text-xs text-slate-300">
+                  {tr(
+                    "Climb the ranks to unlock huge USDT multipliers!",
+                    "Поднимайтесь в рейтинге и получайте бонусы в USDT!",
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Time Filter Pills with Sliding Gold Pill Indicator */}
+          <div className="relative flex justify-center gap-1.5 rounded-2xl border border-white/10 bg-navy-900/85 p-1.5 backdrop-blur-sm">
+            {/* Sliding Gold Pill for Period */}
             <div
-              className={`pointer-events-none absolute bottom-1.5 top-1.5 w-[calc(33.333%-4px)] rounded-xl border-b-4 border-[#469E00] bg-[#58CC02] shadow-[0_3px_12px_rgba(88,204,2,0.35)] transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
+              className={`pointer-events-none absolute bottom-1.5 top-1.5 w-[calc(33.333%-4px)] rounded-xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 shadow-[0_3px_12px_rgba(255,201,60,0.28)] transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
                 period === "daily"
                   ? "left-1.5"
                   : period === "weekly"
@@ -221,9 +263,9 @@ export default function EarnPage({
 
             {(
               [
-                { id: "daily", label: "Daily" },
-                { id: "weekly", label: "Weekly" },
-                { id: "all_time", label: "All Time" },
+                { id: "daily", label: tr("Daily", "День") },
+                { id: "weekly", label: tr("Weekly", "Неделя") },
+                { id: "all_time", label: tr("All Time", "Всё время") },
               ] as const
             ).map(({ id, label }) => {
               const active = period === id;
@@ -233,7 +275,7 @@ export default function EarnPage({
                   type="button"
                   onClick={() => setPeriod(id)}
                   className={`relative z-10 flex-1 rounded-xl py-2 text-xs font-black transition-colors duration-200 active:scale-95 ${
-                    active ? "text-[#0A1A05]" : "text-slate-300 hover:text-white"
+                    active ? "text-navy-950" : "text-slate-300 hover:text-white"
                   }`}
                 >
                   {label}
@@ -242,39 +284,32 @@ export default function EarnPage({
             })}
           </div>
 
-          {/* Miners List: Chunky 3D Duolingo Tiles directly on the background without outer dark box */}
+          {/* Miners List: Flat Frosted Glass Cards */}
           <div className="flex flex-col gap-2.5">
             {activeLeaderboard.map((item, index) => {
-              const isMe = item.isCurrentUser;
               const isFirst = item.rank === 1;
               const isSecond = item.rank === 2;
               const isThird = item.rank === 3;
 
-              // 3D beveled container style per rank
               let tileClasses =
-                "border border-white/10 border-b-4 border-b-[#0B121A] bg-[#141E2A] hover:bg-[#1A2637] shadow-sm";
+                "border border-white/10 bg-navy-900/75 hover:bg-navy-800/85";
               let avatarRing = "border-2 border-white/20";
               let usernameColor = "text-white";
 
-              if (isMe) {
+              if (isFirst) {
                 tileClasses =
-                  "border-2 border-[#58CC02] border-b-4 border-b-[#469E00] bg-gradient-to-r from-[#17330F]/95 via-[#12240D]/95 to-[#0D1817]/95 shadow-[0_4px_22px_rgba(88,204,2,0.4)] animate-[pulse-ring_2.8s_ease-in-out_infinite]";
-                avatarRing = "border-2 border-[#58CC02] shadow-[0_0_10px_rgba(88,204,2,0.6)]";
-                usernameColor = "text-[#58CC02]";
-              } else if (isFirst) {
-                tileClasses =
-                  "border border-amber-400/40 border-b-4 border-b-[#B8860B] bg-gradient-to-r from-[#2C2106]/95 via-[#1E1709]/95 to-[#131924]/95 shadow-[0_4px_18px_rgba(255,193,7,0.25)]";
-                avatarRing = "border-2 border-amber-400 shadow-[0_0_10px_rgba(255,193,7,0.5)]";
+                  "border border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-navy-900/80 to-navy-900/80";
+                avatarRing = "border-2 border-amber-400 shadow-[0_0_10px_rgba(255,193,7,0.45)]";
                 usernameColor = "text-amber-200";
               } else if (isSecond) {
                 tileClasses =
-                  "border border-slate-300/40 border-b-4 border-b-[#607D8B] bg-gradient-to-r from-[#202936]/95 via-[#18202A]/95 to-[#111822]/95 shadow-[0_4px_14px_rgba(176,190,205,0.2)]";
-                avatarRing = "border-2 border-slate-300 shadow-[0_0_8px_rgba(176,190,205,0.4)]";
+                  "border border-slate-300/30 bg-gradient-to-r from-slate-300/12 via-navy-900/80 to-navy-900/80";
+                avatarRing = "border-2 border-slate-300 shadow-[0_0_8px_rgba(176,190,205,0.35)]";
                 usernameColor = "text-slate-100";
               } else if (isThird) {
                 tileClasses =
-                  "border border-orange-400/40 border-b-4 border-b-[#8D4A24] bg-gradient-to-r from-[#261810]/95 via-[#1B1410]/95 to-[#111822]/95 shadow-[0_4px_14px_rgba(216,112,68,0.2)]";
-                avatarRing = "border-2 border-orange-400 shadow-[0_0_8px_rgba(216,112,68,0.4)]";
+                  "border border-orange-400/30 bg-gradient-to-r from-orange-500/12 via-navy-900/80 to-navy-900/80";
+                avatarRing = "border-2 border-orange-400 shadow-[0_0_8px_rgba(216,112,68,0.35)]";
                 usernameColor = "text-orange-200";
               }
 
@@ -284,9 +319,9 @@ export default function EarnPage({
                   style={{
                     animation: `slide-up-fade 0.35s cubic-bezier(0.16, 1, 0.3, 1) ${index * 35}ms both`,
                   }}
-                  className={`flex items-center gap-3 rounded-2xl px-3 py-2.5 transition-all duration-150 active:translate-y-1 active:border-b-0 cursor-pointer ${tileClasses}`}
+                  className={`flex items-center gap-3 rounded-2xl px-3 py-2.5 backdrop-blur-md transition-colors duration-150 ${tileClasses}`}
                 >
-                  {/* Rank Badge with Floating & Shimmer Animation */}
+                  {/* Rank Badge */}
                   <div className="flex w-11 shrink-0 justify-center">
                     <RankBadge rank={item.rank} />
                   </div>
@@ -305,12 +340,7 @@ export default function EarnPage({
                   {/* Username */}
                   <div className="min-w-0 flex-1">
                     <p className={`truncate text-[15px] font-black ${usernameColor}`}>
-                      {isMe ? userHandle : item.username}
-                      {isMe && (
-                        <span className="ml-1.5 inline-block rounded-full border border-[#58CC02] bg-[#58CC02] px-2 py-0.5 text-[10px] font-black text-[#0A1A05] shadow-[0_2px_0_#469E00]">
-                          YOU
-                        </span>
-                      )}
+                      {item.username}
                     </p>
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                       {isFirst
@@ -323,16 +353,17 @@ export default function EarnPage({
                     </span>
                   </div>
 
-                  {/* Coin Count & Animated Number Counter in 3D Capsule Pill */}
-                  <div className="relative flex shrink-0 items-center gap-2 overflow-hidden rounded-xl border border-white/10 border-b-2 border-b-black/50 bg-[#090E16]/85 px-3 py-1.5 shadow-inner">
+                  {/* USDT Count Capsule */}
+                  <div className="relative flex shrink-0 items-center gap-1.5 overflow-hidden rounded-xl border border-white/10 bg-navy-950/80 px-3 py-1.5">
                     <img
-                      src={goldCoin}
-                      alt=""
-                      className="h-6 w-6 drop-shadow-[0_0_8px_rgba(255,201,60,0.6)] animate-[medal-shine_3s_ease-in-out_infinite]"
+                      src={usdtLogo}
+                      alt="USDT"
+                      className="h-5 w-5 shrink-0"
                     />
-                    <span className="text-[16px] font-black tracking-tight text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
-                      <AnimatedCounter value={item.coins} duration={500 + index * 30} />
+                    <span className="text-[15px] font-black tracking-tight text-white">
+                      <AnimatedCounter value={item.usdt} duration={500 + index * 30} decimals={2} />
                     </span>
+                    <span className="text-[10px] font-black text-gold-300">USDT</span>
                   </div>
                 </div>
               );
@@ -341,125 +372,130 @@ export default function EarnPage({
         </div>
       )}
 
-      {/* ===================== SUBTAB: REFERRAL ===================== */}
+      {/* ===================== SUBTAB: REFERRAL (iPhone Frosted Glass + Clay Pill Buttons) ===================== */}
       {subTab === "referral" && (
         <div className="flex flex-col gap-3.5">
-          {/* Duolingo Gamified Hero Card */}
-          <div className="relative overflow-hidden rounded-3xl border border-white/5 bg-gradient-to-b from-[#182635] via-[#121B26] to-[#0D151E] p-4 shadow-2xl backdrop-blur-md">
-            {/* Subtle neon glow */}
-            <div className="pointer-events-none absolute -right-8 -top-8 h-32 w-32 rounded-full bg-[#58CC02]/15 blur-2xl" />
+          {/* Hero Frosted Glass Card with Subtle Color Pools Underneath */}
+          <div className="relative overflow-hidden rounded-[28px] bg-white/12 p-5 shadow-[0_20px_44px_rgba(0,0,0,0.35)] backdrop-blur-2xl">
+            {/* Soft colored ambient glow pools beneath frosted surface */}
+            <div
+              aria-hidden
+              className="pointer-events-none -z-10 absolute -left-8 -top-8 h-36 w-36 rounded-full bg-[#38bdf8]/35 blur-3xl"
+            />
+            <div
+              aria-hidden
+              className="pointer-events-none -z-10 absolute -bottom-10 -right-6 h-40 w-40 rounded-full bg-[#fbbf24]/30 blur-3xl"
+            />
 
             <div className="flex items-center gap-3.5">
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border-b-4 border-[#3D8C00] bg-[#58CC02]/20 p-2 shadow-inner">
-                <img
-                  src={actionReferral}
-                  alt=""
-                  className="h-12 w-12 drop-shadow-[0_4px_12px_rgba(88,204,2,0.5)] animate-[float-subtle_4s_ease-in-out_infinite]"
-                />
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 p-1.5 backdrop-blur-md">
+                <Sticker icon={gift} className="h-12 w-12" />
               </div>
               <div className="min-w-0 flex-1">
-                <span className="inline-block rounded-full bg-[#58CC02]/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#58CC02]">
-                  Friends Quest
+                <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/70">
+                  {tr("Referral Program", "Реферальная программа")}
                 </span>
-                <h3 className="mt-0.5 text-base font-black text-white">
-                  Invite Friends & Multiply!
+                <h3 className="mt-0.5 text-lg font-extrabold leading-tight text-white">
+                  {tr("Invite Friends & Earn", "Приглашайте друзей")}
                 </h3>
-                <p className="text-xs text-slate-300">
-                  Share your link to unlock big bonuses together.
+                <p className="mt-0.5 text-xs font-medium text-white/75">
+                  {tr(
+                    `Earn ${REFERRAL_CONFIG.boxesPerInvite} Spin + ${REFERRAL_CONFIG.coinsPerInvite} Coins per friend & ${REFERRAL_CONFIG.commissionRatePercent}% on ${REFERRAL_CONFIG.minDepositForCommissionUsd}$+ deposits.`,
+                    `${REFERRAL_CONFIG.boxesPerInvite} спин + ${REFERRAL_CONFIG.coinsPerInvite} монет за друга и ${REFERRAL_CONFIG.commissionRatePercent}% с депозитов от ${REFERRAL_CONFIG.minDepositForCommissionUsd}$.`,
+                  )}
                 </p>
               </div>
             </div>
 
-            {/* Reward Highlights Capsules */}
-            <div className="mt-3.5 grid grid-cols-2 gap-2.5">
-              <div className="rounded-2xl border-b-2 border-white/10 bg-[#16212D] p-2.5 text-center shadow-sm">
-                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  Instant Bonus
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              <div className="rounded-2xl bg-white px-2.5 py-2.5 text-center shadow-md">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                  {tr("Per Invite", "За друга")}
                 </span>
-                <p className="mt-0.5 text-sm font-black text-[#FFD700]">
-                  +{REFERRAL_CONFIG.bonusPerInvite.toLocaleString()} Coins
+                <p className="mt-0.5 text-xs font-black text-navy-950">
+                  +{REFERRAL_CONFIG.boxesPerInvite} {tr("Spin", "Спин")}
                 </p>
               </div>
-              <div className="rounded-2xl border-b-2 border-white/10 bg-[#16212D] p-2.5 text-center shadow-sm">
-                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                  Mining Share
+              <div className="rounded-2xl bg-sky-50 px-2.5 py-2.5 text-center shadow-md">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-sky-700/80">
+                  {tr("Coin Bonus", "Монеты")}
                 </span>
-                <p className="mt-0.5 text-sm font-black text-[#58CC02]">
-                  +{REFERRAL_CONFIG.commissionRatePercent}% Commission
+                <p className="mt-0.5 text-xs font-black text-sky-900">
+                  +{REFERRAL_CONFIG.coinsPerInvite} {tr("Coins", "Монет")}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 px-2.5 py-2.5 text-center shadow-md">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-navy-950/70">
+                  {tr("Deposit Share", "С депозита")}
+                </span>
+                <p className="mt-0.5 text-xs font-black text-navy-950">
+                  {REFERRAL_CONFIG.commissionRatePercent}% USDT
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Referral Stats (2x2 Grid with Animated Number Count-Up) */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="flex flex-col items-center justify-center rounded-3xl border border-white/5 bg-[#121A24]/90 p-3.5 shadow-md backdrop-blur-md">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
-                Friends Invited
+          {/* 2-Column iOS Frosted Stats with Subtle Underglows */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="relative overflow-hidden rounded-[24px] bg-white/12 p-4 text-center shadow-[0_14px_32px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
+              <div
+                aria-hidden
+                className="pointer-events-none -z-10 absolute -bottom-6 left-1/2 h-24 w-24 -translate-x-1/2 rounded-full bg-[#38bdf8]/35 blur-2xl"
+              />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/65">
+                {tr("Friends Invited", "Приглашено")}
               </span>
-              <p className="mt-1 text-2xl font-black text-white">
+              <p className="mt-1 tabular-nums text-[26px] font-extrabold leading-none text-white">
                 <AnimatedCounter value={DEMO_REFERRAL_STATS.totalInvited} duration={600} />
               </p>
-              <span className="mt-1 rounded-full bg-[#58CC02]/20 px-2 py-0.5 text-[10px] font-black text-[#58CC02]">
-                Active Squad
-              </span>
             </div>
 
-            <div className="flex flex-col items-center justify-center rounded-3xl border border-white/5 bg-[#121A24]/90 p-3.5 shadow-md backdrop-blur-md">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
-                Bonus Earned
+            <div className="relative overflow-hidden rounded-[24px] bg-white/12 p-4 text-center shadow-[0_14px_32px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
+              <div
+                aria-hidden
+                className="pointer-events-none -z-10 absolute -bottom-6 left-1/2 h-24 w-24 -translate-x-1/2 rounded-full bg-[#34d399]/35 blur-2xl"
+              />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/65">
+                {tr("Bonus Earned", "Заработано")}
               </span>
-              <p className="mt-1 flex items-center gap-1.5 text-2xl font-black text-[#FFD700]">
-                <img src={goldCoin} alt="" className="h-5 w-5" />
-                <AnimatedCounter value={DEMO_REFERRAL_STATS.totalBonusCoins} duration={750} />
+              <p className="mt-1 flex items-center justify-center gap-1 tabular-nums text-[22px] font-extrabold leading-none text-white">
+                <AnimatedCounter value={DEMO_REFERRAL_STATS.totalBonusUsdt} duration={750} decimals={2} />
+                <span className="text-xs font-bold text-white/80">USDT</span>
               </p>
-              <span className="mt-1 rounded-full bg-[#FFD700]/20 px-2 py-0.5 text-[10px] font-black text-[#FFD700]">
-                Claimed
-              </span>
             </div>
           </div>
 
-          {/* Referral Link & 3D Chunky Action Buttons with Micro Particle Burst */}
-          <div className="rounded-3xl border border-white/5 bg-[#111822]/90 p-4 shadow-xl backdrop-blur-md">
+          {/* Invite Link Frosted Glass Card + 2nd-Image Style Clay Pill Buttons */}
+          <div className="relative overflow-hidden rounded-[26px] bg-white/12 p-4 shadow-[0_18px_40px_rgba(0,0,0,0.32)] backdrop-blur-2xl">
+            <div
+              aria-hidden
+              className="pointer-events-none -z-10 absolute -right-6 -top-6 h-32 w-32 rounded-full bg-[#8b5cf6]/30 blur-3xl"
+            />
             <label
               htmlFor="referral-link"
-              className="text-[11px] font-black uppercase tracking-wider text-slate-400"
+              className="text-[11px] font-semibold uppercase tracking-wider text-white/70"
             >
-              Your Invite Link
+              {tr("Your Invite Link", "Ваша ссылка")}
             </label>
-            <div className="mt-2 flex items-center gap-2 rounded-2xl border border-white/10 bg-[#0A1017] p-2">
+
+            <div className="mt-2 flex items-center gap-2 rounded-full bg-black/25 p-1.5 pl-4 backdrop-blur-md">
               <input
                 id="referral-link"
                 type="text"
                 readOnly
                 value={refLink}
-                className="flex-1 select-all bg-transparent text-xs font-mono font-bold text-slate-200 outline-none"
+                className="flex-1 select-all truncate bg-transparent text-xs font-mono font-semibold text-white/90 outline-none"
               />
 
-              {/* Copy button with relative container for particle burst */}
-              <div className="relative">
+              {/* Copy Pill Button (Image 2 Clay Style) */}
+              <div className="relative shrink-0">
                 {particles.length > 0 && (
                   <div
                     key={burstKey}
                     className="pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center"
                   >
-                    {particles.map((p) => (
-                      <span
-                        key={p.id}
-                        style={
-                          {
-                            "--dx": p.dx,
-                            "--dy": p.dy,
-                            animation: "particle-burst 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards",
-                          } as React.CSSProperties
-                        }
-                        className="absolute select-none text-sm drop-shadow-md"
-                      >
-                        {p.emoji}
-                      </span>
-                    ))}
-                    <div className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#58CC02] px-2.5 py-0.5 text-[10px] font-black text-[#0A1A05] shadow-[0_2px_12px_rgba(88,204,2,0.6)] animate-[float-up-fade_1s_ease-out_forwards]">
-                      ✨ Copied!
+                    <div className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-navy-950 shadow-md animate-[float-up-fade_1s_ease-out_forwards]">
+                      {tr("Copied", "Скопировано")}
                     </div>
                   </div>
                 )}
@@ -467,76 +503,75 @@ export default function EarnPage({
                 <button
                   type="button"
                   onClick={handleCopyLink}
-                  className={`flex h-9 items-center gap-1.5 rounded-xl border-b-2 px-3 text-xs font-black transition-all duration-150 active:scale-[0.92] active:translate-y-1 active:border-b-0 cursor-pointer ${
+                  className={`flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-bold text-white transition-all duration-150 active:scale-[0.95] cursor-pointer ${
                     copied
-                      ? "border-[#2E7D32] bg-[#4CAF50] text-white"
-                      : "border-[#469E00] bg-[#58CC02] text-[#0A1A05] hover:bg-[#60DD02]"
+                      ? "bg-gradient-to-b from-[#4ade80] via-[#22c55e] to-[#16a34a] shadow-[inset_0_3px_8px_rgba(255,255,255,0.45),inset_0_-3px_8px_rgba(21,128,61,0.4)]"
+                      : "bg-gradient-to-b from-[#5ad5ff] via-[#1cb0f6] to-[#1499dc] shadow-[inset_0_3px_8px_rgba(255,255,255,0.48),inset_0_-3px_8px_rgba(14,122,184,0.38)]"
                   }`}
                 >
                   {copied ? (
                     <>
-                      <IconCheck className="h-4 w-4" />
-                      <span>Copied</span>
+                      <IconCheck className="h-3.5 w-3.5" strokeWidth={2.5} />
+                      <span>{tr("Copied", "Готово")}</span>
                     </>
                   ) : (
                     <>
-                      <IconCopy className="h-4 w-4" />
-                      <span>Copy</span>
+                      <IconCopy className="h-3.5 w-3.5" strokeWidth={2.2} />
+                      <span>{tr("Copy", "Копия")}</span>
                     </>
                   )}
                 </button>
               </div>
             </div>
 
-            {/* Massive Duolingo Chunky 3D CTA Button with Elastic Spring Bounce */}
+            {/* Share CTA Pill Button (Image 2 3D Clay Pill Style) */}
             <button
               type="button"
               onClick={handleShareTelegram}
-              className="mt-3.5 flex w-full items-center justify-center gap-2.5 rounded-2xl border-b-[5px] border-[#3D8C00] bg-[#58CC02] py-3.5 text-base font-black text-[#0A1A05] shadow-[0_6px_20px_rgba(88,204,2,0.4)] transition-all duration-150 active:scale-[0.96] active:translate-y-1.5 active:border-b-0 hover:bg-[#60DD02] hover:shadow-[0_8px_24px_rgba(88,204,2,0.55)] cursor-pointer"
+              className="mt-3.5 flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-b from-[#a78bfa] via-[#8b5cf6] to-[#7c3aed] py-3.5 px-6 text-[15px] font-bold tracking-wide text-white shadow-[inset_0_4px_10px_rgba(255,255,255,0.45),inset_0_-4px_10px_rgba(109,40,217,0.45)] transition-all duration-150 hover:brightness-105 active:scale-[0.97] cursor-pointer"
             >
-              <IconShare className="h-5 w-5" strokeWidth={2.5} />
-              <span>SHARE FOR A REWARD</span>
+              <IconShare className="h-5 w-5" strokeWidth={2.3} />
+              <span>{tr("Share Invite Link", "Поделиться ссылкой")}</span>
             </button>
           </div>
 
-          {/* Invited Friends List */}
-          <div className="rounded-3xl border border-white/5 bg-[#111822]/90 p-4 shadow-xl backdrop-blur-md">
+          {/* Invited Friends Frosted List */}
+          <div className="relative overflow-hidden rounded-[26px] bg-white/10 p-4 shadow-[0_16px_36px_rgba(0,0,0,0.3)] backdrop-blur-2xl">
             <div className="flex items-center justify-between pb-2.5">
-              <h4 className="text-xs font-black uppercase tracking-wider text-slate-300">
-                Squad Members ({DEMO_INVITED_FRIENDS.length})
+              <h4 className="text-xs font-bold uppercase tracking-wider text-white/75">
+                {tr("Invited Friends", "Приглашённые")} ({DEMO_INVITED_FRIENDS.length})
               </h4>
-              <span className="rounded-full bg-[#58CC02]/20 px-2 py-0.5 text-[10px] font-black text-[#58CC02]">
-                +10% Mining
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold text-white">
+                +{REFERRAL_CONFIG.commissionRatePercent}% {tr("Deposit", "Депозит")}
               </span>
             </div>
 
-            <div className="flex flex-col gap-2 pt-1">
+            <div className="divide-y divide-white/10">
               {DEMO_INVITED_FRIENDS.map((friend) => (
                 <div
                   key={friend.id}
-                  className="flex items-center justify-between rounded-2xl border border-white/5 bg-[#17212D]/70 p-2.5 transition-all duration-150 active:scale-[0.98] active:translate-y-0.5"
+                  className="flex items-center justify-between py-2.5 first:pt-1 last:pb-0"
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-3">
                     <img
                       src={friend.avatar}
-                      alt=""
-                      className="h-9 w-9 rounded-full border border-white/15 object-cover"
+                      alt={friend.name}
+                      className="h-9 w-9 rounded-full object-cover shadow-sm"
                     />
                     <div>
-                      <p className="text-xs font-black text-white">{friend.name}</p>
-                      <p className="text-[10px] font-bold text-slate-400">
-                        {friend.username}
+                      <p className="text-xs font-bold text-white">{friend.name}</p>
+                      <p className="text-[10px] font-medium text-white/60">
+                        {friend.username} • {friend.joinedAt}
                       </p>
                     </div>
                   </div>
 
                   <div className="text-right">
-                    <span className="inline-flex items-center gap-1 text-xs font-black text-[#FFD700]">
-                      <img src={goldCoin} alt="" className="h-3.5 w-3.5" />
-                      +{friend.rewardEarned.toLocaleString()}
+                    <span className="text-xs font-bold text-white">
+                      +{friend.rewardEarned.toFixed(2)} USDT
                     </span>
-                    <p className="text-[10px] font-semibold text-slate-500">
-                      {friend.joinedAt}
+                    <p className="text-[10px] font-semibold text-gold-300">
+                      +1 {tr("Spin", "Спин")} • +{REFERRAL_CONFIG.coinsPerInvite} {tr("Coins", "Монет")}
                     </p>
                   </div>
                 </div>

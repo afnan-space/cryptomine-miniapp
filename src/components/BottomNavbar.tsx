@@ -20,8 +20,8 @@ export const TABS: Tab[] = [
 /**
  * Bottom navigation made of the supplied square tile icons (icon + label
  * baked into each image). No background frame — just a faint dark strip
- * for readability behind the tiles. The active tab gets a golden glow
- * and a slight lift; artwork itself is never recolored.
+ * for readability behind the tiles. The active tab gets a slight lift and
+ * an indicator line underneath; artwork itself is never recolored.
  */
 export default function BottomNavbar({
   active,
@@ -51,14 +51,6 @@ export default function BottomNavbar({
                   : "hover:scale-102"
               }`}
             >
-              {/* Crisp active glow strictly BEHIND the tile image, never filtering/blurring the artwork */}
-              {isActive && (
-                <div
-                  aria-hidden
-                  className="pointer-events-none absolute -inset-1 rounded-2xl bg-amber-400/25 blur-sm -z-10"
-                />
-              )}
-
               <img
                 src={tile}
                 alt=""
@@ -66,7 +58,7 @@ export default function BottomNavbar({
                 className="h-[min(14.5vw,3.5rem)] w-[min(14.5vw,3.5rem)] select-none object-contain [image-rendering:-webkit-optimize-contrast]"
               />
 
-              {/* Crisp active indicator dot underneath */}
+              {/* Crisp active indicator line underneath */}
               {isActive && (
                 <span
                   aria-hidden

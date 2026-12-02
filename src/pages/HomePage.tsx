@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import BalanceCard from "../components/BalanceCard";
 import BottomNavbar, { type TabId } from "../components/BottomNavbar";
-import MachineModal from "../components/MachineModal";
 import ProfileBar from "../components/ProfileBar";
 import QuickActions from "../components/QuickActions";
 import SceneBackground from "../components/SceneBackground";
@@ -9,13 +8,72 @@ import crystalCaveBg from "../assets/crystal-cave-bg.webp";
 import UpgradeBanner from "../components/UpgradeBanner";
 import { MINERS } from "../config/miners";
 import { MINING_DATA } from "../config/appData";
-import { type Task, type TaskStatus } from "../config/tasks";
-import { openExternalLink } from "../telegram/useTelegram";
 import MinersPage from "./MinersPage";
 import TasksPage from "./TasksPage";
 import EarnPage, { type EarnSubTab } from "./EarnPage";
-import WalletPage, { type WalletSubTab } from "./WalletPage";
+import WalletPage from "./WalletPage";
 import { useTelegramUser } from "../telegram/useTelegramUser";
+import { useLang } from "../i18n/LanguageContext";
+import { IconBell, IconPickaxe, IconReferral } from "../components/icons";
+
+interface NotificationItem {
+  id: string;
+  category: "system" | "referral";
+  titleEn: string;
+  titleRu: string;
+  bodyEn: string;
+  bodyRu: string;
+  timeEn: string;
+  timeRu: string;
+  unread: boolean;
+}
+
+const INITIAL_NOTIFICATIONS: NotificationItem[] = [
+  {
+    id: "n-1",
+    category: "referral",
+    titleEn: "8% Deposit Commission",
+    titleRu: "Комиссия 8% с депозита",
+    bodyEn: "You earned +1.85 USDT commission from your referral's 3$+ deposit.",
+    bodyRu: "Вы получили +1.85 USDT комиссии с депозита реферала от 3$.",
+    timeEn: "2h ago",
+    timeRu: "2ч назад",
+    unread: true,
+  },
+  {
+    id: "n-2",
+    category: "referral",
+    titleEn: "Referral Bonus Credited",
+    titleRu: "Реферальный бонус начислен",
+    bodyEn: "A friend joined using your link! +5.00 USDT bonus credited to Wallet.",
+    bodyRu: "Друг присоединился по вашей ссылке! +5.00 USDT начислено на кошелёк.",
+    timeEn: "Today",
+    timeRu: "Сегодня",
+    unread: true,
+  },
+  {
+    id: "n-3",
+    category: "system",
+    titleEn: "Starter Stone Miner Active",
+    titleRu: "Стартовый Stone Miner активен",
+    bodyEn: "Your Stone Miner is generating 0.00028 USDT/sec. Tap Mine Now anytime to collect.",
+    bodyRu: "Ваш Stone Miner приносит 0.00028 USDT/сек. Нажмите «Майнить», чтобы забрать доход.",
+    timeEn: "System",
+    timeRu: "Система",
+    unread: true,
+  },
+  {
+    id: "n-4",
+    category: "system",
+    titleEn: "Security & Auto-Deposit Ready",
+    titleRu: "Защита и авто-депозит активны",
+    bodyEn: "Cloudflare Turnstile & Relay.link multi-chain auto-deposit are active.",
+    bodyRu: "Cloudflare Turnstile и мультивалютный авто-депозит Relay.link включены.",
+    timeEn: "System",
+    timeRu: "Система",
+    unread: false,
+  },
+];
 
 /** Simple self-hinting toast; no external dependencies. */
 function useToast() {
@@ -37,41 +95,77 @@ function useToast() {
 
 export default function HomePage() {
   const user = useTelegramUser();
+  const { tr } = useLang();
   const { message, show } = useToast();
   const [activeTab, setActiveTab] = useState<TabId>("home");
-  const [earnSubTab, setEarnSubTab] = useState<EarnSubTab>("leaderboard");
-  const [walletSubTab, setWalletSubTab] = useState<WalletSubTab>("deposit");
-  const [balanceCoins, setBalanceCoins] = useState<number>(MINING_DATA.balanceCoins);
+  const [earnSubTab, setEarnSubTab] = useState<EarnSubTab>("referral");
+  const [walletSubView, setWalletSubView] = useState<"deposit" | "withdraw" | null>(null);
+  /** Live mining counter shown on Home; transferred to Wallet only when tapping Mine Now. */
+  const [minedUsdt, setMinedUsdt] = useState<number>(MINING_DATA.balanceUsdt);
+  /** Static Wallet balance (does not tick automatically with live mining). */
+  const [walletBalanceUsdt, setWalletBalanceUsdt] = useState<number>(0);
+  const [depositBalanceUsdt, setDepositBalanceUsdt] = useState<number>(MINING_DATA.depositBalanceUsdt);
+  const [hasDeposited, setHasDeposited] = useState(false);
+  const [giftBoxesAvailable, setGiftBoxesAvailable] = useState<number>(MINING_DATA.giftBoxesAvailable);
   /** Demo ownership: machine id → owned level (0/absent = not bought). Starter miner: m5 (Stone Miner) */
   const [ownedLevels, setOwnedLevels] = useState<Record<string, number>>({ m5: 1 });
-  const [openMachineId, setOpenMachineId] = useState<string | null>(null);
-  /** Task progress: task id → status (social tasks once, ads repeatable). */
-  const [taskStatuses, setTaskStatuses] = useState<Record<string, TaskStatus>>({});
+  /** Opened mystery gift boxes: box id → USD reward won. */
+  const [openedBoxes, setOpenedBoxes] = useState<Record<string, number>>({});
+  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifPhase, setNotifPhase] = useState<"up" | "down">("up");
+  const notifTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (notifTimerRef.current) window.clearTimeout(notifTimerRef.current);
+    };
+  }, []);
+
+  const unreadNotifCount = notifications.filter((n) => n.unread).length;
+
+  // Total live mining rate (USDT/sec) from owned rigs; starter Stone Miner ticks at 0.00028
+  const miningPerSecond =
+    Object.entries(ownedLevels).reduce((total, [id, lvl]) => {
+      if (lvl <= 0) return total;
+      const machine = MINERS.find((m) => m.id === id);
+      return total + (machine ? 0.00028 * (machine.priceNum / 3) * lvl : 0);
+    }, 0) || 0.00028;
+
+  // Tick live mining counter smoothly in the Home balance box only
+  useEffect(() => {
+    const intervalMs = 200;
+    const timer = window.setInterval(() => {
+      setMinedUsdt((prev) =>
+        Math.round((prev + miningPerSecond * (intervalMs / 1000)) * 100000) / 100000,
+      );
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [miningPerSecond]);
 
   const handleBuyMachine = useCallback(
     (id: string) => {
+      const machine = MINERS.find((m) => m.id === id);
+      if (machine) {
+        setDepositBalanceUsdt((prev) => Math.max(0, Math.round((prev - machine.priceNum) * 100) / 100));
+      }
       setOwnedLevels((prev) => ({ ...prev, [id]: 1 }));
     },
     [],
   );
 
-  const handleUpgradeMachine = useCallback(
-    (id: string) => {
-      setOwnedLevels((prev) => ({ ...prev, [id]: (prev[id] ?? 1) + 1 }));
-    },
-    [],
-  );
+  const handleOpenDeposit = useCallback(() => {
+    setActiveTab("wallet");
+  }, []);
 
-  // Home actions
+  // Home Mine Now: silently transfer mined USDT into Wallet balance without opening any modal
   const handleMine = useCallback(() => {
-    // If user owns a machine, open it, else jump to miners tab
-    const owned = Object.keys(ownedLevels);
-    if (owned.length > 0) {
-      setOpenMachineId(owned[0]);
-    } else {
-      setActiveTab("miners");
-    }
-  }, [ownedLevels]);
+    if (minedUsdt <= 0) return;
+    const collected = Math.round(minedUsdt * 100000) / 100000;
+    setWalletBalanceUsdt((prev) => Math.round((prev + collected) * 100000) / 100000);
+    setMinedUsdt(0);
+    show(`+${collected.toFixed(5)} USDT ${tr("sent to Wallet!", "отправлено в кошелёк!")}`);
+  }, [minedUsdt, show, tr]);
 
   const handleQuickAction = useCallback(
     (id: string, label: string) => {
@@ -80,11 +174,7 @@ export default function HomePage() {
         setActiveTab("earn");
       } else if (id === "tasks") {
         setActiveTab("tasks");
-      } else if (id === "deposit") {
-        setWalletSubTab("deposit");
-        setActiveTab("wallet");
-      } else if (id === "withdraw") {
-        setWalletSubTab("withdraw");
+      } else if (id === "deposit" || id === "withdraw") {
         setActiveTab("wallet");
       } else {
         show(`${label} — coming soon`);
@@ -94,31 +184,45 @@ export default function HomePage() {
   );
   // the upgrade banner leads to the Miners Shop
   const handleUpgrade = useCallback(() => setActiveTab("miners"), []);
-  const handleBell = useCallback(() => show("Notifications — coming soon"), [show]);
-  const openMachine = useCallback((machine: { id: string }) => setOpenMachineId(machine.id), []);
-  const handleClaim = useCallback(
-    (amount: number) => {
-      setBalanceCoins((prev) => prev + amount);
-      show(`+${amount.toLocaleString("en-US", { maximumFractionDigits: 1 })} coins collected! 🎉`);
-    },
-    [show],
-  );
+  const handleBell = useCallback(() => {
+    if (notifTimerRef.current) window.clearTimeout(notifTimerRef.current);
+    setNotifPhase("up");
+    setNotifOpen(true);
+  }, []);
+
+  const closeNotifications = useCallback(() => {
+    setNotifPhase("down");
+    if (notifTimerRef.current) window.clearTimeout(notifTimerRef.current);
+    notifTimerRef.current = window.setTimeout(() => {
+      setNotifOpen(false);
+      setNotifPhase("up");
+    }, 220);
+  }, []);
+
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((item) => ({ ...item, unread: false })));
+  }, []);
   const handleTab = useCallback((tab: TabId) => {
+    if (tab === "earn") setEarnSubTab("referral");
+    if (tab !== "wallet") setWalletSubView(null);
     setActiveTab(tab);
   }, []);
-  const handleTaskStart = useCallback((task: Task) => {
-    if (task.url) openExternalLink(task.url);
-    setTaskStatuses((prev) => ({ ...prev, [task.id]: "started" }));
-  }, []);
-  const handleTaskClaim = useCallback(
-    (task: Task) => {
-      setBalanceCoins((prev) => prev + task.reward);
-      show(`+${task.reward.toLocaleString("en-US")} coins added! 🎉`);
-      // ads are repeatable; social tasks are one-time
-      setTaskStatuses((prev) => ({ ...prev, [task.id]: task.id === "ads" ? "idle" : "done" }));
+  const handleOpenBox = useCallback(
+    (boxId: string, rewardUsd: number) => {
+      setWalletBalanceUsdt((prev) => Math.round((prev + rewardUsd) * 100000) / 100000);
+      setGiftBoxesAvailable((prev) => Math.max(0, prev - 1));
+      setOpenedBoxes((prev) => ({ ...prev, [boxId]: rewardUsd }));
+      show(`+${rewardUsd.toFixed(2)} USDT added to Wallet!`);
     },
     [show],
   );
+  const handleResetBoxes = useCallback(() => {
+    setOpenedBoxes({});
+  }, []);
+  const handleAddReferralBox = useCallback(() => {
+    setGiftBoxesAvailable((prev) => prev + 1);
+    show("+1 Mystery Gift Box earned from referral!");
+  }, [show]);
 
   return (
     <div className="relative min-h-dvh">
@@ -144,14 +248,25 @@ export default function HomePage() {
 
       <div className="relative z-10 mx-auto flex min-h-dvh w-full max-w-md flex-col">
         {/* profile bar lives on the home page only */}
-        {activeTab === "home" && <ProfileBar user={user} onBell={handleBell} />}
+        {activeTab === "home" && (
+          <ProfileBar
+            user={user}
+            onBell={handleBell}
+            rank={hasDeposited ? "silver" : "bronze"}
+            unreadCount={unreadNotifCount}
+          />
+        )}
 
         {/* bottom-anchored stack: free space above stays open so the looping
             background video gets the whole top of the screen */}
         {/* clearance for the tile navbar (tiles ~min(14.5vw,56px) + strip padding) */}
         {activeTab === "home" ? (
           <main className="flex flex-1 flex-col justify-end pb-[calc(min(14.5vw,3.5rem)+1.4rem+env(safe-area-inset-bottom,0px))]">
-            <BalanceCard onMine={handleMine} balanceCoins={balanceCoins} />
+            <BalanceCard
+              onMine={handleMine}
+              balanceUsdt={minedUsdt}
+              miningPerSecond={miningPerSecond}
+            />
             <QuickActions onAction={handleQuickAction} />
             <UpgradeBanner onClick={handleUpgrade} />
           </main>
@@ -159,18 +274,23 @@ export default function HomePage() {
           <main className="flex-1 pb-[calc(min(14.5vw,3.5rem)+1.4rem+env(safe-area-inset-bottom,0px))] pt-[calc(env(safe-area-inset-top,0px)+1rem)]">
             {activeTab === "miners" ? (
               <MinersPage
-                onBack={() => setActiveTab("home")}
-                onOpen={openMachine}
                 ownedLevels={ownedLevels}
+                depositBalance={depositBalanceUsdt}
                 onBuy={handleBuyMachine}
-                onUpgrade={handleUpgradeMachine}
+                onOpenDeposit={handleOpenDeposit}
                 onNotify={show}
               />
             ) : activeTab === "tasks" ? (
               <TasksPage
-                statuses={taskStatuses}
-                onStart={handleTaskStart}
-                onClaim={handleTaskClaim}
+                boxesAvailable={giftBoxesAvailable}
+                openedBoxes={openedBoxes}
+                onOpenBox={handleOpenBox}
+                onResetBoxes={handleResetBoxes}
+                onGoToRefer={() => {
+                  setEarnSubTab("referral");
+                  setActiveTab("earn");
+                }}
+                onNotify={show}
                 onBack={() => setActiveTab("home")}
               />
             ) : activeTab === "earn" ? (
@@ -178,40 +298,152 @@ export default function HomePage() {
                 initialSubTab={earnSubTab}
                 onBack={() => setActiveTab("home")}
                 onNotify={show}
+                onReferralEarned={handleAddReferralBox}
               />
             ) : activeTab === "wallet" ? (
               <WalletPage
-                initialSubTab={walletSubTab}
                 onBack={() => setActiveTab("home")}
+                balanceUsdt={walletBalanceUsdt}
+                depositBalanceUsdt={depositBalanceUsdt}
+                subView={walletSubView}
+                onSubViewChange={setWalletSubView}
+                onUpdateBalance={setWalletBalanceUsdt}
+                onAddDepositBalance={(amount) => {
+                  setHasDeposited(true);
+                  setDepositBalanceUsdt((prev) => Math.round((prev + amount) * 100000) / 100000);
+                }}
                 onNotify={show}
-                balanceCoins={balanceCoins}
-                onUpdateBalance={setBalanceCoins}
               />
             ) : null}
           </main>
         )}
       </div>
 
-      {openMachineId &&
-        (() => {
-          const machine = MINERS.find((m) => m.id === openMachineId);
-          if (!machine) return null;
-          const level = ownedLevels[machine.id] ?? 0;
-          return (
-            <MachineModal
-              machine={machine}
-              level={level}
-              onBuy={() => setOwnedLevels((prev) => ({ ...prev, [machine.id]: 1 }))}
-              onUpgrade={() =>
-                setOwnedLevels((prev) => ({ ...prev, [machine.id]: (prev[machine.id] ?? 1) + 1 }))
-              }
-              onClaim={handleClaim}
-              onClose={() => setOpenMachineId(null)}
-            />
-          );
-        })()}
+      {!(activeTab === "wallet" && walletSubView !== null) && !notifOpen && (
+        <BottomNavbar active={activeTab} onChange={handleTab} />
+      )}
 
-      <BottomNavbar active={activeTab} onChange={handleTab} />
+      {/* Notification Bottom Sheet */}
+      {notifOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Notifications"
+        >
+          <button
+            type="button"
+            aria-label="Close notifications"
+            onClick={closeNotifications}
+            className="absolute inset-0 cursor-default"
+          />
+
+          <div
+            style={{
+              animation:
+                notifPhase === "up"
+                  ? "ios-sheet-up 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards"
+                  : "ios-sheet-down 0.22s cubic-bezier(0.4, 0, 1, 1) forwards",
+            }}
+            className="relative z-10 flex w-full max-w-md flex-col rounded-t-[32px] bg-[#EBF0F6] px-5 pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] shadow-[0_-16px_48px_rgba(0,0,0,0.35)]"
+          >
+            <div className="mx-auto mb-3.5 h-1.5 w-11 rounded-full bg-slate-300" />
+
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[#007AFF]/12 text-[#007AFF]">
+                  <IconBell className="h-4.5 w-4.5" />
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {tr("Notifications", "Уведомления")}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {tr(
+                      "System updates & referral commissions",
+                      "Системные новости и реферальные бонусы",
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {unreadNotifCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={markAllNotificationsRead}
+                    className="rounded-full bg-[#007AFF]/12 px-2.5 py-1 text-[11px] font-bold text-[#007AFF] hover:bg-[#007AFF]/20 cursor-pointer"
+                  >
+                    {tr("Mark read", "Прочитать все")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={closeNotifications}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-200/80 text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div className="flex max-h-[56vh] flex-col gap-2.5 overflow-y-auto pr-0.5">
+              {notifications.map((item) => {
+                const isReferral = item.category === "referral";
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      setNotifications((prev) =>
+                        prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)),
+                      )
+                    }
+                    className={`flex items-start gap-3 rounded-2xl p-3.5 text-left transition-colors cursor-pointer ${
+                      item.unread
+                        ? "bg-white shadow-xs ring-1 ring-[#007AFF]/25"
+                        : "bg-white/70 hover:bg-white/90"
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl ${
+                        isReferral
+                          ? "bg-emerald-500/15 text-emerald-600"
+                          : "bg-sky-500/15 text-[#007AFF]"
+                      }`}
+                    >
+                      {isReferral ? (
+                        <IconReferral className="h-4.5 w-4.5" />
+                      ) : (
+                        <IconPickaxe className="h-4.5 w-4.5" />
+                      )}
+                    </span>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-xs font-bold text-slate-900">
+                          {tr(item.titleEn, item.titleRu)}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            {tr(item.timeEn, item.timeRu)}
+                          </span>
+                          {item.unread && (
+                            <span className="h-2 w-2 rounded-full bg-[#007AFF]" />
+                          )}
+                        </div>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                        {tr(item.bodyEn, item.bodyRu)}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {message && (
         <div

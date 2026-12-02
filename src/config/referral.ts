@@ -1,8 +1,8 @@
-import avatar1 from "../assets/Untitled design (4)/1.png";
-import avatar2 from "../assets/Untitled design (4)/2.png";
-import avatar3 from "../assets/Untitled design (4)/3.png";
-import avatar5 from "../assets/Untitled design (4)/5.png";
-import avatar7 from "../assets/Untitled design (4)/7.png";
+import avatar1 from "../assets/avatars/u1.jpg";
+import avatar2 from "../assets/avatars/u2.jpg";
+import avatar3 from "../assets/avatars/u3.jpg";
+import avatar4 from "../assets/avatars/u5.jpg";
+import avatar5 from "../assets/avatars/u10.jpg";
 
 export interface InvitedFriend {
   id: string;
@@ -15,65 +15,68 @@ export interface InvitedFriend {
 }
 
 export const REFERRAL_CONFIG = {
-  /** Reward for user and invited friend */
-  bonusPerInvite: 5000,
-  /** Percentage of friend's mined coins earned as commission */
-  commissionRatePercent: 10,
+  /** Free Mystery Gift Boxes / Spins awarded per invited friend */
+  boxesPerInvite: 1,
+  /** Coins awarded per invited friend */
+  coinsPerInvite: 10,
+  /** Percentage of friend's 3$+ deposit earned as commission */
+  commissionRatePercent: 8,
+  /** Minimum friend deposit in USD required to earn referral commission */
+  minDepositForCommissionUsd: 3,
   /** Bot username for invite links */
   botUsername: "CryptoMine_bot",
 };
 
 export const DEMO_REFERRAL_STATS = {
   totalInvited: 12,
-  totalBonusCoins: 60000,
-  commissionCoins: 8420,
+  totalBonusUsdt: 60.0,
+  commissionUsdt: 84.2,
 };
 
 export const DEMO_INVITED_FRIENDS: InvitedFriend[] = [
   {
     id: "f1",
-    name: "Alex Johnson",
-    username: "@alex_crypto",
+    name: "Jared Snyder",
+    username: "@jared_us",
     avatar: avatar1,
     joinedAt: "Today, 14:20",
-    rewardEarned: 5000,
+    rewardEarned: 5.0,
     status: "mining",
   },
   {
     id: "f2",
-    name: "Sarah Miller",
-    username: "@sarah_ton",
+    name: "Sonali Nair",
+    username: "@sonali_in",
     avatar: avatar2,
     joinedAt: "Yesterday",
-    rewardEarned: 5000,
+    rewardEarned: 5.0,
     status: "mining",
   },
   {
     id: "f3",
-    name: "David Kim",
-    username: "@david_miner",
+    name: "Abigail Campbell",
+    username: "@abigail_c",
     avatar: avatar3,
     joinedAt: "3 days ago",
-    rewardEarned: 5000,
+    rewardEarned: 5.0,
     status: "active",
   },
   {
     id: "f4",
-    name: "Michael Chen",
-    username: "@mike_web3",
-    avatar: avatar5,
+    name: "Stanley Barnes",
+    username: "@stanley_b",
+    avatar: avatar4,
     joinedAt: "5 days ago",
-    rewardEarned: 5000,
+    rewardEarned: 5.0,
     status: "mining",
   },
   {
     id: "f5",
-    name: "Elena Rostova",
-    username: "@elena_ton",
-    avatar: avatar7,
+    name: "Akshitha Shenoy",
+    username: "@akshitha_s",
+    avatar: avatar5,
     joinedAt: "1 week ago",
-    rewardEarned: 5000,
+    rewardEarned: 5.0,
     status: "active",
   },
 ];
-

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import AutoVideo from "../components/AutoVideo";
-import { IconChevronRight } from "../components/icons";
-import { MINERS, type Machine } from "../config/miners";
+import { IconBuy, IconCheck, IconChevronRight } from "../components/icons";
+import { MINERS, formatDollar } from "../config/miners";
+import { useLang } from "../i18n/LanguageContext";
+import usdtLogo from "../assets/usdt-logo.png";
 
 interface BurstParticle {
   id: number;
@@ -10,23 +12,21 @@ interface BurstParticle {
   dy: string;
 }
 
-const BURST_EMOJIS = ["🎉", "⚡", "🪙", "✨", "💎", "⭐", "⛏️"];
+const BURST_EMOJIS = ["🎉", "⚡", "💵", "✨", "💎", "⭐", "⛏️"];
 
 interface MinersPageProps {
-  onBack: () => void;
-  onOpen?: (machine: Machine) => void;
   ownedLevels?: Record<string, number>;
+  depositBalance?: number;
   onBuy?: (machineId: string) => void;
-  onUpgrade?: (machineId: string) => void;
+  onOpenDeposit?: () => void;
   onNotify?: (msg: string) => void;
 }
 
 export default function MinersPage({
-  onBack,
-  onOpen,
   ownedLevels = {},
+  depositBalance = 200,
   onBuy,
-  onUpgrade,
+  onOpenDeposit,
   onNotify,
 }: MinersPageProps) {
   // If user owns a machine, center that owned machine; otherwise default to index 0
@@ -43,12 +43,14 @@ export default function MinersPage({
   const [activeIndex, setActiveIndex] = useState(initialIndex);
   const [celebrationParticles, setCelebrationParticles] = useState<BurstParticle[]>([]);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [isPlayingVideo, setIsPlayingVideo] = useState(false);
 
   // Swipe / Drag handling
   const touchStartX = useRef<number | null>(null);
   const touchDeltaX = useRef<number>(0);
   const isDragging = useRef<boolean>(false);
 
+  const { tr } = useLang();
   const totalMiners = MINERS.length;
   const currentMachine = MINERS[activeIndex];
   const ownedLevel = ownedLevels[currentMachine.id] ?? 0;
@@ -56,10 +58,12 @@ export default function MinersPage({
 
   // Move carousel to next/prev
   const handleNext = () => {
+    setIsPlayingVideo(false);
     setActiveIndex((prev) => (prev + 1) % totalMiners);
   };
 
   const handlePrev = () => {
+    setIsPlayingVideo(false);
     setActiveIndex((prev) => (prev - 1 + totalMiners) % totalMiners);
   };
 
@@ -90,15 +94,18 @@ export default function MinersPage({
   };
 
   const handleBuy = () => {
+    if (depositBalance < currentMachine.priceNum) {
+      onNotify?.(
+        tr(
+          "Insufficient deposit balance! Tap + to deposit USDT.",
+          "Недостаточно средств для депозита! Нажмите +, чтобы пополнить USDT.",
+        ),
+      );
+      return;
+    }
     onBuy?.(currentMachine.id);
-    triggerCelebration(`🎉 ${currentMachine.name} activated!`);
-    onNotify?.(`🎉 ${currentMachine.name} successfully activated!`);
-  };
-
-  const handleUpgrade = () => {
-    onUpgrade?.(currentMachine.id);
-    triggerCelebration(`🚀 ${currentMachine.name} upgraded to Level ${ownedLevel + 1}!`);
-    onNotify?.(`🚀 ${currentMachine.name} upgraded to Level ${ownedLevel + 1}!`);
+    triggerCelebration(`🎉 ${currentMachine.name} ${tr("activated!", "активирован!")}`);
+    onNotify?.(`🎉 ${currentMachine.name} ${tr("successfully activated!", "успешно активирован!")}`);
   };
 
   // Keyboard navigation
@@ -143,29 +150,36 @@ export default function MinersPage({
         </div>
       )}
 
-      {/* Clean & Minimal Header (Matching Reference Video) */}
-      <div className="relative flex items-center justify-between pt-1 pb-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-navy-900/70 border border-white/10 text-white shadow-md active:scale-90 transition-transform"
-          aria-label="Back to home"
+      {/* Clean & Minimal Header */}
+      <div className="relative flex items-center justify-between gap-2 pt-1 pb-2">
+        <div
+          aria-label={`Miner plan ${activeIndex + 1} of ${totalMiners}`}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/25 bg-navy-900/85 text-sm font-black text-white shadow-md tabular-nums"
         >
-          <IconChevronRight className="h-5 w-5 rotate-180" />
-        </button>
-
-        <div className="flex flex-col items-center">
-          {/* Subtle glowing miner icon */}
-          <span className="text-xl drop-shadow-[0_0_12px_rgba(255,201,60,0.6)] animate-bounce">
-            🎁
-          </span>
-          <h2 className="text-base sm:text-lg font-black tracking-tight text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]">
-            Choose your miner plan
-          </h2>
+          {activeIndex + 1}
         </div>
 
-        {/* Empty placeholder to balance the header */}
-        <div className="h-10 w-10" aria-hidden />
+        <h2 className="truncate text-center text-sm sm:text-base font-black tracking-tight text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]">
+          {tr("Choose your miner plan", "Выберите майнер")}
+        </h2>
+
+        {/* Deposit Balance Box (+ opens Deposit) */}
+        <button
+          type="button"
+          onClick={onOpenDeposit}
+          aria-label={`Deposit balance ${depositBalance} USDT. Tap to deposit`}
+          className="flex h-10 shrink-0 items-center gap-1.5 rounded-2xl border border-white/25 bg-navy-900/85 pl-2.5 pr-1.5 shadow-md transition-transform active:scale-95 hover:bg-navy-800/90 cursor-pointer"
+        >
+          <img src={usdtLogo} alt="USDT" className="h-4 w-4 shrink-0" />
+          <span className="tabular-nums text-xs font-black text-white">
+            {Number.isInteger(depositBalance)
+              ? depositBalance.toLocaleString("en-US")
+              : depositBalance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </span>
+          <span className="flex h-6 w-6 items-center justify-center rounded-xl bg-[#58CC02] text-sm font-black leading-none text-[#0A1A05] shadow-sm">
+            +
+          </span>
+        </button>
       </div>
 
       {/* 3D Arc / Rotating Wheel Carousel Section */}
@@ -245,21 +259,27 @@ export default function MinersPage({
                 tabIndex={0}
                 onClick={() => {
                   if (!isCenter) {
+                    setIsPlayingVideo(false);
                     setActiveIndex(idx);
-                  } else if (isOwned && onOpen) {
-                    onOpen(machine);
+                  } else {
+                    setIsPlayingVideo((prev) => !prev);
                   }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    setActiveIndex(idx);
+                    if (!isCenter) {
+                      setIsPlayingVideo(false);
+                      setActiveIndex(idx);
+                    } else {
+                      setIsPlayingVideo((prev) => !prev);
+                    }
                   }
                 }}
-                className={`absolute top-2 left-1/2 -ml-[98px] h-[270px] w-[196px] rounded-3xl p-3 flex flex-col justify-between overflow-hidden transition-all duration-[420ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] ${
+                className={`absolute top-2 left-1/2 -ml-[98px] h-[270px] w-[196px] rounded-3xl p-2.5 flex flex-col justify-between overflow-hidden transition-all duration-[420ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] ${
                   isCenter
-                    ? "cursor-pointer border-2 border-amber-400 shadow-[0_0_28px_rgba(251,191,36,0.65),0_18px_40px_rgba(0,0,0,0.85),inset_0_0_14px_rgba(251,191,36,0.25)]"
-                    : "cursor-pointer border border-white/15 shadow-[0_10px_25px_rgba(0,0,0,0.7)] hover:border-white/30"
+                    ? "cursor-pointer border border-white/30 border-b-[6px] border-b-[#050814] shadow-[0_22px_40px_rgba(0,0,0,0.85),inset_0_2px_0_rgba(255,255,255,0.35),inset_0_-2px_6px_rgba(255,255,255,0.14)]"
+                    : "cursor-pointer border border-white/15 border-b-[4px] border-b-[#050814] shadow-[0_12px_26px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.18)] hover:border-white/30"
                 }`}
                 style={{
                   transform: `translate3d(${translateX}px, ${translateY}px, ${
@@ -294,31 +314,38 @@ export default function MinersPage({
                     </span>
                   ) : (
                     <span className="rounded-full bg-navy-950/80 border border-white/15 px-2 py-0.5 text-[9px] font-extrabold text-amber-300">
-                      {machine.priceNum.toLocaleString()} USDT
+                      {machine.price}
                     </span>
                   )}
                 </div>
 
                 {/* Center Rig Artwork or Live Video */}
-                <div className="relative z-10 flex flex-1 items-center justify-center py-1">
+                <div className="relative z-10 flex flex-1 w-full items-center justify-center my-1.5 overflow-hidden rounded-2xl min-h-[145px]">
+                  <div
+                    className="absolute inset-0 rounded-full blur-2xl opacity-60 pointer-events-none"
+                    style={{ background: machine.accent }}
+                  />
                   {isCenter ? (
-                    <div className="relative flex h-32 w-32 items-center justify-center">
-                      <div
-                        className="absolute inset-0 rounded-full blur-xl opacity-80"
-                        style={{ background: machine.accent }}
-                      />
+                    isPlayingVideo ? (
                       <AutoVideo
                         src={machine.video}
                         poster={`/assets/miner-images/${machine.id}.webp`}
-                        className="relative h-32 w-32 object-contain drop-shadow-[0_10px_20px_rgba(0,0,0,0.7)]"
+                        className="relative h-full w-full object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.85)] z-10"
                       />
-                    </div>
+                    ) : (
+                      <img
+                        src={`/assets/miner-images/${machine.id}.webp`}
+                        alt={machine.name}
+                        draggable={false}
+                        className="h-full w-full object-cover rounded-2xl drop-shadow-[0_10px_20px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-105"
+                      />
+                    )
                   ) : (
                     <img
                       src={`/assets/miner-images/${machine.id}.webp`}
                       alt={machine.name}
                       draggable={false}
-                      className="h-28 w-28 object-contain drop-shadow-[0_8px_16px_rgba(0,0,0,0.6)]"
+                      className="h-full w-full object-cover rounded-2xl drop-shadow-[0_8px_16px_rgba(0,0,0,0.6)]"
                     />
                   )}
                 </div>
@@ -330,10 +357,8 @@ export default function MinersPage({
                   </p>
                   <div className="mt-0.5 flex items-center justify-center gap-1.5">
                     <span className="text-xs font-black text-amber-400">
-                      ⚡ {machine.rate.toLocaleString()}/h
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-medium">
-                      • {(machine.rate * 24).toLocaleString()} daily
+                      ⚡ {formatDollar(machine.dailyYield * Math.max(machineLevel, 1))}{" "}
+                      {tr("Per Day", "в день")}
                     </span>
                   </div>
                 </div>
@@ -351,11 +376,14 @@ export default function MinersPage({
             <button
               key={m.id}
               type="button"
-              onClick={() => setActiveIndex(idx)}
+              onClick={() => {
+                setIsPlayingVideo(false);
+                setActiveIndex(idx);
+              }}
               aria-label={`Select ${m.name}`}
               className={`h-2 transition-all duration-300 rounded-full ${
                 isCurrent
-                  ? "w-7 shadow-[0_0_10px_rgba(255,201,60,0.7)]"
+                  ? "w-7"
                   : "w-2 bg-white/20 hover:bg-white/40"
               }`}
               style={isCurrent ? { backgroundColor: m.accent || "#ffc93c" } : {}}
@@ -378,45 +406,40 @@ export default function MinersPage({
           <span className="text-xs font-bold leading-none -mt-1">∨</span>
         </div>
         <p className="mt-1 text-[11px] font-bold text-slate-300 tracking-wide">
-          {isOwned ? "Your active mining rig" : "Tap button below to activate"}
+          {isOwned
+            ? tr("Your active mining rig", "Ваш активный майнер")
+            : tr("Tap button below to activate", "Нажмите кнопку ниже для активации")}
         </p>
       </div>
 
-      {/* Clean Bottom Action CTA Button (Duolingo 3D Chunky Style) */}
+      {/* Clean Bottom Action CTA Button (Per-plan 3D Clay Pill Style) */}
       <div className="pb-3">
         {!isOwned ? (
           <button
             type="button"
             onClick={handleBuy}
-            className="group relative flex w-full items-center justify-center gap-2 rounded-2xl bg-[#58CC02] border-b-[5px] border-[#3D8C00] py-3.5 px-6 font-black uppercase tracking-wider text-white shadow-[0_8px_24px_rgba(88,204,2,0.45)] transition-all active:translate-y-1 active:border-b-0 hover:brightness-110 focus-visible:outline-none"
+            style={{
+              background: `linear-gradient(180deg, ${currentMachine.buttonTheme.from} 0%, ${currentMachine.buttonTheme.via} 50%, ${currentMachine.buttonTheme.to} 100%)`,
+              boxShadow: `inset 0 4px 10px rgba(255,255,255,0.48), inset 0 -4px 10px ${currentMachine.buttonTheme.shade}`,
+            }}
+            className="group relative flex w-full items-center justify-center gap-2 rounded-full py-3.5 px-6 font-black uppercase tracking-wider text-white transition-all duration-150 hover:brightness-105 active:scale-[0.97] focus-visible:outline-none cursor-pointer"
           >
-            <span className="text-xl">⚡</span>
-            <span className="text-sm sm:text-base">
-              ACTIVATE PLAN — {currentMachine.priceNum.toLocaleString()} USDT
+            <IconBuy className="h-5 w-5 shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.22)]" strokeWidth={2.2} />
+            <span className="text-sm sm:text-base drop-shadow-[0_1px_2px_rgba(0,0,0,0.22)]">
+              {tr("ACTIVATE PLAN", "АКТИВИРОВАТЬ")} — {currentMachine.price}
             </span>
           </button>
         ) : (
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={handleUpgrade}
-              className="group relative flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#1cb0f6] border-b-[5px] border-[#1899d6] py-3.5 px-4 font-black uppercase tracking-wider text-white shadow-[0_8px_20px_rgba(28,176,246,0.4)] transition-all active:translate-y-1 active:border-b-0 hover:brightness-110 text-xs sm:text-sm focus-visible:outline-none"
-            >
-              <span className="text-base">🚀</span>
-              <span>UPGRADE PLAN (LVL {ownedLevel + 1})</span>
-            </button>
-
-            {onOpen && (
-              <button
-                type="button"
-                onClick={() => onOpen(currentMachine)}
-                className="group relative flex items-center justify-center gap-1.5 rounded-2xl bg-navy-800 border border-white/15 border-b-[5px] border-b-black/50 py-3.5 px-4 font-black uppercase tracking-wider text-gold-300 shadow-md transition-all active:translate-y-1 active:border-b-0 hover:brightness-110 text-xs sm:text-sm focus-visible:outline-none"
-              >
-                <span>⛏</span>
-                <span>MINE NOW</span>
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            disabled
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-b from-[#72eb1c] via-[#58CC02] to-[#48ad00] py-3.5 px-6 font-black uppercase tracking-wider text-white shadow-[inset_0_4px_10px_rgba(255,255,255,0.48),inset_0_-4px_10px_rgba(61,140,0,0.4)] cursor-default"
+          >
+            <IconCheck className="h-5 w-5 shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]" strokeWidth={2.6} />
+            <span className="text-sm sm:text-base drop-shadow-[0_1px_2px_rgba(0,0,0,0.2)]">
+              {tr("ACTIVATED", "АКТИВИРОВАН")}
+            </span>
+          </button>
         )}
       </div>
     </div>

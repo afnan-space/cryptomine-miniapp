@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import HomePage from "./pages/HomePage";
+import { LanguageProvider } from "./i18n/LanguageContext";
 import { initTelegramWebApp } from "./telegram/useTelegram";
 
 export default function App() {
@@ -7,5 +8,9 @@ export default function App() {
     initTelegramWebApp();
   }, []);
 
-  return <HomePage />;
+  return (
+    <LanguageProvider>
+      <HomePage />
+    </LanguageProvider>
+  );
 }

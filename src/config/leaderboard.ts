@@ -1,13 +1,13 @@
-import avatar1 from "../assets/Untitled design (4)/1.png";
-import avatar2 from "../assets/Untitled design (4)/2.png";
-import avatar3 from "../assets/Untitled design (4)/3.png";
-import avatar4 from "../assets/Untitled design (4)/4.png";
-import avatar5 from "../assets/Untitled design (4)/5.png";
-import avatar6 from "../assets/Untitled design (4)/6.png";
-import avatar7 from "../assets/Untitled design (4)/7.png";
-import avatar8 from "../assets/Untitled design (4)/8.png";
-import avatar9 from "../assets/Untitled design (4)/9.png";
-import avatar10 from "../assets/Untitled design (4)/10.png";
+import avatar1 from "../assets/avatars/u1.jpg";
+import avatar2 from "../assets/avatars/u2.jpg";
+import avatar3 from "../assets/avatars/u3.jpg";
+import avatar4 from "../assets/avatars/u4.jpg";
+import avatar5 from "../assets/avatars/u5.jpg";
+import avatar6 from "../assets/avatars/u6.jpg";
+import avatar7 from "../assets/avatars/u7.jpg";
+import avatar8 from "../assets/avatars/u8.jpg";
+import avatar9 from "../assets/avatars/u9.jpg";
+import avatar10 from "../assets/avatars/u10.jpg";
 
 export type LeaderboardPeriod = "daily" | "weekly" | "all_time";
 
@@ -15,46 +15,44 @@ export interface LeaderboardUser {
   rank: number;
   username: string;
   avatar: string;
-  coins: number;
-  isCurrentUser?: boolean;
+  usdt: number;
 }
 
 export const LEADERBOARD_DATA: Record<LeaderboardPeriod, LeaderboardUser[]> = {
   daily: [
-    { rank: 1, username: "@CryptoKing", avatar: avatar1, coins: 45600 },
-    { rank: 2, username: "@MinerPro", avatar: avatar2, coins: 38200 },
-    { rank: 3, username: "@BlockMaster", avatar: avatar3, coins: 32150 },
-    { rank: 4, username: "@User123", avatar: avatar4, coins: 28400, isCurrentUser: true },
-    { rank: 5, username: "@CoinHunter", avatar: avatar5, coins: 24800 },
-    { rank: 6, username: "@MiningBoss", avatar: avatar6, coins: 21350 },
-    { rank: 7, username: "@CryptoBoy", avatar: avatar7, coins: 18900 },
-    { rank: 8, username: "@CyberMiner", avatar: avatar8, coins: 15400 },
-    { rank: 9, username: "@DiamondHands", avatar: avatar9, coins: 12800 },
-    { rank: 10, username: "@GoldDigger", avatar: avatar10, coins: 10250 },
+    { rank: 1, username: "@CryptoKing", avatar: avatar1, usdt: 456.0 },
+    { rank: 2, username: "@MinerPro", avatar: avatar2, usdt: 382.0 },
+    { rank: 3, username: "@BlockMaster", avatar: avatar3, usdt: 321.5 },
+    { rank: 4, username: "@CoinHunter", avatar: avatar5, usdt: 248.0 },
+    { rank: 5, username: "@MiningBoss", avatar: avatar6, usdt: 213.5 },
+    { rank: 6, username: "@CryptoBoy", avatar: avatar7, usdt: 189.0 },
+    { rank: 7, username: "@CyberMiner", avatar: avatar8, usdt: 154.0 },
+    { rank: 8, username: "@DiamondHands", avatar: avatar9, usdt: 128.0 },
+    { rank: 9, username: "@GoldDigger", avatar: avatar10, usdt: 102.5 },
+    { rank: 10, username: "@HashMaster", avatar: avatar4, usdt: 94.0 },
   ],
   weekly: [
-    { rank: 1, username: "@MegaMiner", avatar: avatar8, coins: 312400 },
-    { rank: 2, username: "@CryptoKing", avatar: avatar1, coins: 285100 },
-    { rank: 3, username: "@Satoshi99", avatar: avatar9, coins: 240800 },
-    { rank: 4, username: "@MinerPro", avatar: avatar2, coins: 215300 },
-    { rank: 5, username: "@User123", avatar: avatar4, coins: 194500, isCurrentUser: true },
-    { rank: 6, username: "@BlockMaster", avatar: avatar3, coins: 172900 },
-    { rank: 7, username: "@CoinHunter", avatar: avatar5, coins: 151200 },
-    { rank: 8, username: "@MiningBoss", avatar: avatar6, coins: 138000 },
-    { rank: 9, username: "@CryptoBoy", avatar: avatar7, coins: 119500 },
-    { rank: 10, username: "@GoldDigger", avatar: avatar10, coins: 95400 },
+    { rank: 1, username: "@MegaMiner", avatar: avatar8, usdt: 3124.0 },
+    { rank: 2, username: "@CryptoKing", avatar: avatar1, usdt: 2851.0 },
+    { rank: 3, username: "@Satoshi99", avatar: avatar9, usdt: 2408.0 },
+    { rank: 4, username: "@MinerPro", avatar: avatar2, usdt: 2153.0 },
+    { rank: 5, username: "@BlockMaster", avatar: avatar3, usdt: 1729.0 },
+    { rank: 6, username: "@CoinHunter", avatar: avatar5, usdt: 1512.0 },
+    { rank: 7, username: "@MiningBoss", avatar: avatar6, usdt: 1380.0 },
+    { rank: 8, username: "@CryptoBoy", avatar: avatar7, usdt: 1195.0 },
+    { rank: 9, username: "@GoldDigger", avatar: avatar10, usdt: 954.0 },
+    { rank: 10, username: "@HashMaster", avatar: avatar4, usdt: 820.0 },
   ],
   all_time: [
-    { rank: 1, username: "@WhaleMaster", avatar: avatar9, coins: 1850000 },
-    { rank: 2, username: "@Satoshi99", avatar: avatar3, coins: 1420000 },
-    { rank: 3, username: "@CryptoKing", avatar: avatar1, coins: 1150000 },
-    { rank: 4, username: "@MegaMiner", avatar: avatar8, coins: 980000 },
-    { rank: 5, username: "@User123", avatar: avatar4, coins: 890000, isCurrentUser: true },
-    { rank: 6, username: "@MinerPro", avatar: avatar2, coins: 760000 },
-    { rank: 7, username: "@BlockMaster", avatar: avatar5, coins: 645000 },
-    { rank: 8, username: "@MiningBoss", avatar: avatar6, coins: 530000 },
-    { rank: 9, username: "@CoinHunter", avatar: avatar7, coins: 470000 },
-    { rank: 10, username: "@CyberMiner", avatar: avatar10, coins: 395000 },
+    { rank: 1, username: "@WhaleMaster", avatar: avatar9, usdt: 18500.0 },
+    { rank: 2, username: "@Satoshi99", avatar: avatar3, usdt: 14200.0 },
+    { rank: 3, username: "@CryptoKing", avatar: avatar1, usdt: 11500.0 },
+    { rank: 4, username: "@MegaMiner", avatar: avatar8, usdt: 9800.0 },
+    { rank: 5, username: "@MinerPro", avatar: avatar2, usdt: 7600.0 },
+    { rank: 6, username: "@BlockMaster", avatar: avatar5, usdt: 6450.0 },
+    { rank: 7, username: "@MiningBoss", avatar: avatar6, usdt: 5300.0 },
+    { rank: 8, username: "@CoinHunter", avatar: avatar7, usdt: 4700.0 },
+    { rank: 9, username: "@CyberMiner", avatar: avatar10, usdt: 3950.0 },
+    { rank: 10, username: "@HashMaster", avatar: avatar4, usdt: 3120.0 },
   ],
 };
-
