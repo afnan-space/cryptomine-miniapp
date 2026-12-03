@@ -48,9 +48,10 @@ function getConnectionString() {
 
 export const pool = new Pool({
   connectionString: getConnectionString(),
-  max: 10,
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 10_000,
+  max: 45,
+  idleTimeoutMillis: 20_000,
+  connectionTimeoutMillis: 5_000,
+  keepAlive: true,
 });
 
 export const MINER_CATALOG = {
@@ -176,9 +177,15 @@ export async function initDb() {
 
         CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(telegram_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_transactions_user_type_created ON transactions(telegram_id, type, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_transactions_pending_wd ON transactions(created_at ASC) WHERE type = 'withdraw' AND status = 'Pending';
+        CREATE INDEX IF NOT EXISTS idx_transactions_completed_wd ON transactions(created_at DESC) WHERE type = 'withdraw' AND status = 'Completed';
         CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_tx_ref_unique ON transactions(tx_ref) WHERE tx_ref IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_deposit_sessions_user ON deposit_sessions(telegram_id, coin_id, expires_at DESC);
         CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(telegram_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_users_created_desc ON users(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
+        CREATE INDEX IF NOT EXISTS idx_users_vip_deposit ON users(deposit_balance_usdt DESC, created_at DESC) WHERE deposit_balance_usdt > 0 OR has_deposited = TRUE;
 
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started_at TIMESTAMPTZ;
@@ -464,7 +471,7 @@ export async function syncUser({
     }
 
     await client.query("COMMIT");
-    return await getHydratedUserState(uid);
+    return await getHydratedUserState(uid, userRow);
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -473,12 +480,14 @@ export async function syncUser({
   }
 }
 
-export async function getHydratedUserState(telegramId) {
+export async function getHydratedUserState(telegramId, preloadedUserRow = null) {
   await initDb();
   const uid = String(telegramId).trim();
 
   const [userRes, txRes, refRes, notifRes] = await Promise.all([
-    pool.query(`SELECT * FROM users WHERE telegram_id = $1`, [uid]),
+    preloadedUserRow
+      ? Promise.resolve({ rows: [preloadedUserRow] })
+      : pool.query(`SELECT * FROM users WHERE telegram_id = $1`, [uid]),
     pool.query(
       `SELECT id, type, title, amount_usdt, coin_delta, coin_symbol, network, address, status, created_at
        FROM transactions
@@ -1477,25 +1486,15 @@ export async function findUserForAdmin(query) {
   );
   if (userRes.rows.length === 0) return null;
   const u = userRes.rows[0];
-  const [txRes, aggRes] = await Promise.all([
-    pool.query(
-      `SELECT id, type, title, amount_usdt, status, created_at
-       FROM transactions
-       WHERE telegram_id = $1
-       ORDER BY created_at DESC
-       LIMIT 5`,
-      [u.telegram_id],
-    ),
-    pool.query(
-      `SELECT
-         COUNT(*) FILTER (WHERE type = 'withdraw')::int AS withdraw_count,
-         COUNT(*) FILTER (WHERE type = 'deposit' AND status = 'Completed')::int AS deposit_count,
-         COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed'), 0) AS total_deposited
-       FROM transactions
-       WHERE telegram_id = $1`,
-      [u.telegram_id],
-    ),
-  ]);
+  const aggRes = await pool.query(
+    `SELECT
+       COUNT(*) FILTER (WHERE type = 'withdraw')::int AS withdraw_count,
+       COUNT(*) FILTER (WHERE type = 'deposit' AND status = 'Completed')::int AS deposit_count,
+       COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed'), 0) AS total_deposited
+     FROM transactions
+     WHERE telegram_id = $1`,
+    [u.telegram_id],
+  );
   const agg = aggRes.rows[0];
   const dailyYieldUsd = computeDailyYieldUsd(
     u.owned_miners || {},
@@ -1506,7 +1505,6 @@ export async function findUserForAdmin(query) {
   return {
     user: u,
     dailyYieldUsd,
-    recentTxs: txRes.rows,
     withdrawCount: Number(agg.withdraw_count) || 0,
     depositCount: Number(agg.deposit_count) || 0,
     totalDepositedUsdt: roundUsdt(Math.max(Number(agg.total_deposited) || 0, Number(u.deposit_balance_usdt) || 0)),

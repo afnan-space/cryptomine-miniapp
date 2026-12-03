@@ -241,7 +241,7 @@ export default function HomePage() {
       if (document.visibilityState === "visible") runSync();
     };
     document.addEventListener("visibilitychange", onVis);
-    const interval = window.setInterval(runSync, 20000);
+    const interval = window.setInterval(runSync, 45000);
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", onVis);

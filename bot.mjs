@@ -20,6 +20,29 @@ const WELCOME_CAPTION = [
   "👥 Invite partners and friends — get generous rewards for their registration and trading activity! 🎁 ✨",
 ].join("\n");
 
+const WELCOME_MARKUP = {
+  inline_keyboard: [
+    [
+      {
+        text: "👉 [ Open Telegram App ] 📲",
+        web_app: { url: WEBAPP_URL },
+      },
+    ],
+  ],
+};
+
+// Preload banner once into memory; after first upload Telegram returns a reusable file_id (~10x faster JSON sends)
+let bannerBuffer = null;
+try {
+  bannerBuffer = readFileSync(resolve("src/assets/upgrade-banner.webp"));
+} catch {
+  bannerBuffer = null;
+}
+let cachedBannerFileId = null;
+
+// Short-lived deduplication map to prevent duplicate Neon DB syncs if a user taps /start repeatedly within 15s
+const recentStartSync = new Map();
+
 async function callTelegram(method, body) {
   const res = await fetch(`${API_BASE}/${method}`, {
     method: "POST",
@@ -30,40 +53,91 @@ async function callTelegram(method, body) {
 }
 
 async function sendWelcome(chatId) {
-  const replyMarkup = {
-    inline_keyboard: [
-      [
-        {
-          text: "👉 [ Open Telegram App ] 📲",
-          web_app: { url: WEBAPP_URL },
-        },
-      ],
-    ],
-  };
+  // Fast path: reuse cached Telegram file_id via tiny JSON payload
+  if (cachedBannerFileId) {
+    try {
+      const data = await callTelegram("sendPhoto", {
+        chat_id: chatId,
+        photo: cachedBannerFileId,
+        caption: WELCOME_CAPTION,
+        reply_markup: WELCOME_MARKUP,
+      });
+      if (data?.ok) return;
+      cachedBannerFileId = null;
+    } catch {
+      // Fall through to upload / text fallback
+    }
+  }
 
-  try {
-    const bannerPath = resolve("src/assets/upgrade-banner.webp");
-    const fileBuf = readFileSync(bannerPath);
-    const form = new FormData();
-    form.append("chat_id", String(chatId));
-    form.append("photo", new Blob([fileBuf], { type: "image/webp" }), "banner.webp");
-    form.append("caption", WELCOME_CAPTION);
-    form.append("reply_markup", JSON.stringify(replyMarkup));
+  // First-send multipart upload caches Telegram's file_id for all subsequent users
+  if (bannerBuffer) {
+    try {
+      const form = new FormData();
+      form.append("chat_id", String(chatId));
+      form.append("photo", new Blob([bannerBuffer], { type: "image/webp" }), "banner.webp");
+      form.append("caption", WELCOME_CAPTION);
+      form.append("reply_markup", JSON.stringify(WELCOME_MARKUP));
 
-    const res = await fetch(`${API_BASE}/sendPhoto`, {
-      method: "POST",
-      body: form,
-    });
-    const data = await res.json();
-    if (data?.ok) return;
-  } catch {
-    // Fallback to sendMessage below if photo upload fails
+      const res = await fetch(`${API_BASE}/sendPhoto`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (data?.ok) {
+        if (Array.isArray(data.result?.photo) && data.result.photo.length > 0) {
+          cachedBannerFileId = data.result.photo[data.result.photo.length - 1].file_id;
+        }
+        return;
+      }
+    } catch {
+      // Fallback to sendMessage below
+    }
   }
 
   await callTelegram("sendMessage", {
     chat_id: chatId,
     text: WELCOME_CAPTION,
-    reply_markup: replyMarkup,
+    reply_markup: WELCOME_MARKUP,
+  });
+}
+
+function syncUserInBackground(fromUser, startParam) {
+  if (!fromUser?.id) return;
+  const uid = String(fromUser.id);
+  const now = Date.now();
+  const lastSync = recentStartSync.get(uid) || 0;
+  // Skip redundant DB hits if same user hit /start without a referral param within last 15s
+  if (!startParam && now - lastSync < 15_000) return;
+
+  recentStartSync.set(uid, now);
+  if (recentStartSync.size > 10_000) {
+    for (const [k, ts] of recentStartSync) {
+      if (now - ts > 30_000) recentStartSync.delete(k);
+    }
+  }
+
+  syncUser({
+    telegramId: uid,
+    username: fromUser.username ?? null,
+    firstName: fromUser.first_name ?? null,
+    startParam,
+  }).catch((dbErr) => {
+    console.error("Background start sync error:", dbErr?.message || dbErr);
+  });
+}
+
+async function handleStartUpdate(update) {
+  const msg = update?.message;
+  const text = msg?.text?.trim() || "";
+  if (!msg?.chat?.id || !text.startsWith("/start")) return;
+
+  const parts = text.split(/\s+/);
+  const startParam = parts.length > 1 ? parts[1] : null;
+
+  // Send Welcome IMMEDIATELY (<50ms via file_id) while syncing DB concurrently in background
+  syncUserInBackground(msg.from, startParam);
+  await sendWelcome(msg.chat.id).catch((err) => {
+    console.error("Welcome send error:", err?.message || err);
   });
 }
 
@@ -87,43 +161,28 @@ async function configureBotMenu() {
 
 async function pollUpdates() {
   let offset = 0;
-  console.log("Telegram bot polling started for @zorqanbot");
+  console.log("Telegram bot polling started for @zorqanbot (high-concurrency mode)");
 
+  const CONCURRENCY = 30;
   while (true) {
     try {
       const res = await fetch(
-        `${API_BASE}/getUpdates?timeout=25&offset=${offset}&allowed_updates=${encodeURIComponent(JSON.stringify(["message"]))}`,
+        `${API_BASE}/getUpdates?timeout=25&limit=100&offset=${offset}&allowed_updates=${encodeURIComponent(JSON.stringify(["message"]))}`,
       );
       const data = await res.json();
 
-      if (data?.ok && Array.isArray(data.result)) {
-        for (const update of data.result) {
-          offset = Math.max(offset, update.update_id + 1);
-          const msg = update.message;
-          const text = msg?.text?.trim() || "";
-          if (msg?.chat?.id && text.startsWith("/start")) {
-            const parts = text.split(/\s+/);
-            const startParam = parts.length > 1 ? parts[1] : null;
-            const fromUser = msg.from;
-            if (fromUser?.id) {
-              try {
-                await syncUser({
-                  telegramId: String(fromUser.id),
-                  username: fromUser.username ?? null,
-                  firstName: fromUser.first_name ?? null,
-                  startParam,
-                });
-              } catch (dbErr) {
-                console.error("Failed to sync user in Neon DB:", dbErr?.message || dbErr);
-              }
-            }
-            await sendWelcome(msg.chat.id);
-          }
+      if (data?.ok && Array.isArray(data.result) && data.result.length > 0) {
+        offset = data.result[data.result.length - 1].update_id + 1;
+
+        // Process updates concurrently in high-speed chunks of 30 instead of waiting one-by-one
+        for (let i = 0; i < data.result.length; i += CONCURRENCY) {
+          const batch = data.result.slice(i, i + CONCURRENCY);
+          await Promise.allSettled(batch.map((u) => handleStartUpdate(u)));
         }
       }
     } catch (err) {
       console.error("Polling error:", err?.message || err);
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 2000));
     }
   }
 }

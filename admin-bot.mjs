@@ -427,7 +427,7 @@ async function showUserDetail(chatId, messageId, queryOrId) {
     return;
   }
 
-  const { user: u, dailyYieldUsd, recentTxs, withdrawCount, depositCount, totalDepositedUsdt } = found;
+  const { user: u, dailyYieldUsd, withdrawCount, depositCount, totalDepositedUsdt } = found;
   const displayName = escapeHtml(u.first_name || u.username || "User");
   const handle = u.username ? `@${escapeHtml(u.username)}` : "No Username";
   const minersCount = Object.values(u.owned_miners || {}).filter((v) => Number(v) > 0).length;
@@ -454,15 +454,6 @@ async function showUserDetail(chatId, messageId, queryOrId) {
     ``,
     `🕒 <i>Joined: ${formatUtcTimestamp(u.created_at)}</i>`,
   ];
-
-  if (recentTxs.length > 0) {
-    lines.push("", `📜 <b>Recent Activity:</b>`);
-    for (const tx of recentTxs) {
-      lines.push(
-        `• [${escapeHtml(tx.status)}] ${escapeHtml(tx.title)}: <code>${formatNum(tx.amount_usdt, 4)} USDT</code>`,
-      );
-    }
-  }
 
   const keyboard = [
     [
