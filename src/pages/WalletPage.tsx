@@ -494,122 +494,163 @@ export default function WalletPage({
         </div>
       </div>
 
-      {/* Top Action Buttons: 1. Withdraw, 2. Deposit */}
+      {/* Top Action Buttons: 1. Deposit (Green 3D), 2. Withdraw (Purple 3D) */}
       <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
-          onClick={() => openSheet("withdraw")}
-          className="flex items-center justify-center gap-2 rounded-full bg-[#007AFF] py-3.5 px-5 text-sm font-bold text-white shadow-[inset_0_3px_8px_rgba(255,255,255,0.38)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] cursor-pointer"
+          onClick={() => openSheet("deposit")}
+          className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-[#65ff98] via-[#22eb6d] to-[#0fc452] py-3 px-4 text-sm font-extrabold text-[#041f0e] shadow-[inset_0_2px_4px_rgba(255,255,255,0.65),inset_0_-3px_6px_rgba(6,95,40,0.45),0_6px_18px_rgba(34,235,109,0.28)] transition-all duration-150 hover:brightness-105 active:scale-[0.97] cursor-pointer"
         >
-          <IconWithdraw className="h-4 w-4" strokeWidth={2.4} />
-          <span>{tr("Withdraw", "Вывод")}</span>
+          <IconDeposit className="h-4.5 w-4.5" strokeWidth={2.5} />
+          <span>{tr("Deposit", "Пополнить")}</span>
         </button>
 
         <button
           type="button"
-          onClick={() => openSheet("deposit")}
-          className="flex items-center justify-center gap-2 rounded-full bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-3.5 px-5 text-sm font-bold text-navy-950 shadow-[inset_0_3px_8px_rgba(255,255,255,0.45),inset_0_-3px_8px_rgba(217,119,6,0.28)] transition-all duration-150 hover:brightness-105 active:scale-[0.97] cursor-pointer"
+          onClick={() => openSheet("withdraw")}
+          className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-[#a78bfa] via-[#7c3aed] to-[#5b21b6] py-3 px-4 text-sm font-extrabold text-white shadow-[inset_0_2px_4px_rgba(255,255,255,0.48),inset_0_-3px_6px_rgba(46,16,101,0.55),0_6px_18px_rgba(124,58,237,0.32)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] cursor-pointer"
         >
-          <IconDeposit className="h-4 w-4" strokeWidth={2.4} />
-          <span>{tr("Deposit", "Пополнить")}</span>
+          <IconWithdraw className="h-4.5 w-4.5" strokeWidth={2.5} />
+          <span>{tr("Withdraw", "Вывод")}</span>
         </button>
       </div>
 
-      {/* 2 Stat Boxes: Coin 252 & Withdraw Total with Blue Underglow */}
-      <div className="relative grid grid-cols-2 gap-3">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -bottom-3 left-3 z-0 h-20 w-36 rounded-full bg-[#38bdf8]/55 blur-2xl"
-        />
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -bottom-3 right-3 z-0 h-20 w-36 rounded-full bg-[#3b82f6]/60 blur-2xl"
-        />
-
-        <div className="relative z-10 overflow-hidden rounded-[24px] bg-white/12 p-4 shadow-[0_14px_30px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
-          <div
-            aria-hidden
-            className="pointer-events-none -z-10 absolute -bottom-5 left-1/2 h-16 w-28 -translate-x-1/2 rounded-full bg-sky-400/45 blur-xl"
-          />
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-white/70">
-            {tr("Coin", "Монеты")}
-          </span>
-          <p className="mt-1 flex items-baseline gap-1.5 tabular-nums text-2xl font-bold leading-none text-white">
-            <span>252</span>
-            <span className="text-xs font-bold text-sky-300">= 0.02%</span>
-          </p>
+      {/* 2 Glowing Neon-Bordered Stat Cards: Coin Balance (Gold) & Withdraw Total (Violet) */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="relative flex items-center gap-2.5 overflow-hidden rounded-2xl border border-amber-400/80 bg-[#080d21]/90 p-3 shadow-[0_0_18px_rgba(251,191,36,0.22),inset_0_0_12px_rgba(251,191,36,0.08)] backdrop-blur-xl">
+          {/* 3D Gold Coin Stack Illustration */}
+          <svg viewBox="0 0 48 48" className="h-11 w-11 shrink-0 drop-shadow-[0_4px_8px_rgba(245,158,11,0.4)]" aria-hidden>
+            <defs>
+              <linearGradient id="coinGold" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#fef08a" />
+                <stop offset="50%" stopColor="#f59e0b" />
+                <stop offset="100%" stopColor="#b45309" />
+              </linearGradient>
+            </defs>
+            <ellipse cx="17" cy="36" rx="10" ry="4" fill="#b45309" />
+            <ellipse cx="17" cy="34" rx="10" ry="4" fill="url(#coinGold)" />
+            <ellipse cx="17" cy="30" rx="10" ry="4" fill="#b45309" />
+            <ellipse cx="17" cy="28" rx="10" ry="4" fill="url(#coinGold)" />
+            <ellipse cx="17" cy="24" rx="10" ry="4" fill="#b45309" />
+            <ellipse cx="17" cy="22" rx="10" ry="4" fill="url(#coinGold)" />
+            <ellipse cx="31" cy="36" rx="9" ry="3.8" fill="#b45309" />
+            <ellipse cx="31" cy="34" rx="9" ry="3.8" fill="url(#coinGold)" />
+            <ellipse cx="31" cy="30" rx="9" ry="3.8" fill="#b45309" />
+            <ellipse cx="31" cy="28" rx="9" ry="3.8" fill="url(#coinGold)" />
+            <ellipse cx="24" cy="18" rx="10" ry="4" fill="#b45309" />
+            <ellipse cx="24" cy="16" rx="10" ry="4" fill="#fde047" />
+          </svg>
+          <div className="min-w-0">
+            <span className="block truncate text-[11px] font-medium text-slate-300">
+              {tr("Coin Balance", "Баланс монет")}
+            </span>
+            <p className="mt-0.5 tabular-nums text-lg font-extrabold leading-tight text-white">
+              252
+            </p>
+            <span className="text-[11px] font-bold text-amber-300">= 0.02%</span>
+          </div>
         </div>
 
-        <div className="relative z-10 overflow-hidden rounded-[24px] bg-white/12 p-4 shadow-[0_14px_30px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
-          <div
-            aria-hidden
-            className="pointer-events-none -z-10 absolute -bottom-5 left-1/2 h-16 w-28 -translate-x-1/2 rounded-full bg-blue-500/45 blur-xl"
-          />
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-white/70">
-            {tr("Withdraw Total", "Всего выведено")}
-          </span>
-          <p className="mt-1 flex items-baseline gap-1 tabular-nums text-2xl font-bold leading-none text-white">
-            <span>{totalWithdrawn.toFixed(2)}</span>
-            <span className="text-[11px] font-semibold text-white/70">USDT</span>
-          </p>
+        <div className="relative flex items-center gap-2.5 overflow-hidden rounded-2xl border border-violet-400/80 bg-[#080d21]/90 p-3 shadow-[0_0_18px_rgba(139,92,246,0.24),inset_0_0_12px_rgba(139,92,246,0.1)] backdrop-blur-xl">
+          {/* 3D Crystal Cluster Illustration */}
+          <svg viewBox="0 0 48 48" className="h-11 w-11 shrink-0 drop-shadow-[0_4px_10px_rgba(139,92,246,0.55)]" aria-hidden>
+            <defs>
+              <linearGradient id="crys1" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#67e8f9" />
+                <stop offset="50%" stopColor="#8b5cf6" />
+                <stop offset="100%" stopColor="#4c1d95" />
+              </linearGradient>
+              <linearGradient id="crys2" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#f0abfc" />
+                <stop offset="100%" stopColor="#6d28d9" />
+              </linearGradient>
+            </defs>
+            <polygon points="24,4 32,18 28,40 20,40 16,18" fill="url(#crys1)" />
+            <polygon points="24,4 28,18 24,40 20,18" fill="url(#crys2)" opacity="0.85" />
+            <polygon points="12,18 18,26 16,40 9,36" fill="#38bdf8" opacity="0.9" />
+            <polygon points="36,16 40,34 32,40 30,24" fill="#a855f7" opacity="0.9" />
+          </svg>
+          <div className="min-w-0">
+            <span className="block truncate text-[11px] font-medium text-slate-300">
+              {tr("Withdraw Total", "Всего выведено")}
+            </span>
+            <p className="mt-0.5 tabular-nums text-lg font-extrabold leading-tight text-white">
+              {totalWithdrawn.toFixed(2)}
+            </p>
+            <span className="text-[11px] font-bold text-violet-300">USDT</span>
+          </div>
         </div>
       </div>
 
-      {/* Fund History Section Heading */}
-      <div className="px-1 pt-1">
-        <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-white/75">
-          {tr("Fund History", "История операций")}
-        </h3>
-      </div>
+      {/* Fund History Card (Glowing Blue Border + Top Cyan Flare + Header Row) */}
+      <div className="relative overflow-hidden rounded-2xl border border-sky-400/55 bg-[#070c1f]/90 shadow-[0_0_24px_rgba(56,189,248,0.18)] backdrop-blur-2xl">
+        {/* Top center cyan light flare */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-12 top-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-300 to-transparent"
+        />
 
-      {/* Fund History List Card */}
-      <div className="overflow-hidden rounded-[26px] bg-white/10 px-4 py-1 shadow-[0_16px_36px_rgba(0,0,0,0.3)] backdrop-blur-2xl divide-y divide-white/10">
-        {history.map((item) => {
-          const isPositive = item.type !== "withdraw";
-          return (
-            <div key={item.id} className="flex items-center justify-between py-3">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-                    item.type === "deposit"
-                      ? "bg-emerald-400/20 text-emerald-300"
-                      : item.type === "withdraw"
-                      ? "bg-sky-400/20 text-sky-300"
-                      : item.type === "referral"
-                      ? "bg-amber-400/20 text-amber-300"
-                      : "bg-violet-400/20 text-violet-300"
+        {/* Card Header */}
+        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/20 text-sky-400">
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <h3 className="text-sm font-bold text-white">
+              {tr("Fund History", "История операций")}
+            </h3>
+          </div>
+          <IconChevronRight className="h-4 w-4 text-slate-400" />
+        </div>
+
+        {/* History Rows */}
+        <div className="divide-y divide-white/8 px-4 py-1">
+          {history.map((item) => {
+            const isPositive = item.type !== "withdraw";
+            return (
+              <div key={item.id} className="flex items-center justify-between py-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                      item.type === "withdraw"
+                        ? "bg-violet-500/25 text-violet-300"
+                        : "bg-emerald-500/20 text-emerald-400"
+                    }`}
+                  >
+                    {item.type === "deposit" ? (
+                      <IconDeposit className="h-4 w-4" />
+                    ) : item.type === "withdraw" ? (
+                      <IconWithdraw className="h-4 w-4" />
+                    ) : item.type === "referral" ? (
+                      <IconReferral className="h-4 w-4" />
+                    ) : (
+                      <IconPickaxe className="h-4 w-4" />
+                    )}
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-bold text-white">{item.title}</p>
+                    <p className="text-[11px] font-medium text-slate-400">
+                      {item.date} • {item.status}
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`tabular-nums text-xs font-bold ${
+                    isPositive ? "text-emerald-400" : "text-violet-400"
                   }`}
                 >
-                  {item.type === "deposit" ? (
-                    <IconDeposit className="h-4 w-4" />
-                  ) : item.type === "withdraw" ? (
-                    <IconWithdraw className="h-4 w-4" />
-                  ) : item.type === "referral" ? (
-                    <IconReferral className="h-4 w-4" />
-                  ) : (
-                    <IconPickaxe className="h-4 w-4" />
-                  )}
-                </div>
-
-                <div>
-                  <p className="text-xs font-bold text-white">{item.title}</p>
-                  <p className="text-[10px] font-medium text-white/60">
-                    {item.date} • {item.status}
-                  </p>
-                </div>
+                  {isPositive ? "+" : "-"}
+                  {item.amountUsdt.toFixed(2)} USDT
+                </span>
               </div>
-
-              <span
-                className={`tabular-nums text-xs font-bold ${
-                  isPositive ? "text-emerald-300" : "text-white"
-                }`}
-              >
-                {isPositive ? "+" : "-"}
-                {item.amountUsdt.toFixed(2)} USDT
-              </span>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
 
       {/* 2-Step Bottom Sheet Window (Order / Coin Select -> Auto Network + QR + Address + Min 3$) */}
