@@ -10,6 +10,7 @@ export interface DbUserProfile {
   dailyYieldUsd: number;
   miningStarted: boolean;
   miningExpiresAt: string | null;
+  miningCycleEndsAt: string | null;
   coins: number;
   giftBoxesAvailable: number;
   openedBoxes: Record<string, number>;

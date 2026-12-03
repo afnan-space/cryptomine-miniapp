@@ -183,10 +183,15 @@ export async function initDb() {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started_at TIMESTAMPTZ;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_expires_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_cycle_ends_at TIMESTAMPTZ;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ALTER COLUMN mined_usdt SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN mining_rate_per_sec SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN owned_miners SET DEFAULT '{}'::jsonb;
+
+        UPDATE users
+        SET mining_cycle_ends_at = COALESCE(mining_started_at, last_mined_at, NOW()) + INTERVAL '24 hours'
+        WHERE mining_started = TRUE AND mining_cycle_ends_at IS NULL;
       `);
     })();
   }
@@ -221,6 +226,38 @@ function computeDailyYieldUsd(ownedMiners, miningStarted = false, miningExpiresA
 function computeMiningRate(ownedMiners, miningStarted = false, miningExpiresAt = null, coins = 0) {
   const daily = computeDailyYieldUsd(ownedMiners, miningStarted, miningExpiresAt, coins);
   return daily > 0 ? daily / 86400 : 0;
+}
+
+/**
+ * Computes mined USDT accrued up to min(now, mining_cycle_ends_at) so every 24h cycle
+ * stops earning at exactly 24 hours and resumes only after the user taps Claim.
+ */
+function computeCycleAccrual(row, nowMs = Date.now()) {
+  const hasPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+  const isActive = Boolean(row.mining_started) || hasPaid;
+  const rate = computeMiningRate(
+    row.owned_miners,
+    row.mining_started,
+    row.mining_expires_at,
+    row.coins,
+  );
+  const baseMined = roundMined(row.mined_usdt);
+  if (!isActive || rate <= 0) {
+    return { accrued: baseMined, rate, cycleEndsMs: null, cycleCompleted: false };
+  }
+  const lastMs = new Date(row.last_mined_at || nowMs).getTime();
+  const cycleEndsMs = row.mining_cycle_ends_at
+    ? new Date(row.mining_cycle_ends_at).getTime()
+    : nowMs + 86400 * 1000;
+  const effectiveEndMs = Math.min(nowMs, cycleEndsMs);
+  const elapsedSec = Math.max(0, (effectiveEndMs - lastMs) / 1000);
+  const accrued = roundMined(baseMined + elapsedSec * rate);
+  return {
+    accrued,
+    rate,
+    cycleEndsMs,
+    cycleCompleted: nowMs >= cycleEndsMs,
+  };
 }
 
 function normalizeHandle(username) {
@@ -284,21 +321,8 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
     [referrer.telegram_id, userRow.telegram_id],
   );
 
-  // Accrue referrer's mined USDT up to now before applying the new coin-boosted rate
-  const refHasPaid = Object.values(referrer.owned_miners || {}).some((v) => Number(v) > 0);
-  const refActive = Boolean(referrer.mining_started) || refHasPaid;
-  const oldRate = computeMiningRate(
-    referrer.owned_miners,
-    referrer.mining_started,
-    referrer.mining_expires_at,
-    referrer.coins,
-  );
-  let accrued = roundMined(referrer.mined_usdt);
-  if (refActive && oldRate > 0) {
-    const lastMs = new Date(referrer.last_mined_at).getTime();
-    const elapsed = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMs) / 1000));
-    accrued = roundMined(Number(referrer.mined_usdt) + elapsed * oldRate);
-  }
+  // Accrue referrer's mined USDT up to min(now, cycleEnd) before applying the new coin-boosted rate
+  const { accrued } = computeCycleAccrual(referrer);
   const newCoins = (Number(referrer.coins) || 0) + REFERRAL_REWARDS.coinsPerInvite;
   const newRate = computeMiningRate(
     referrer.owned_miners,
@@ -410,20 +434,7 @@ export async function syncUser({
 
     if (!justCreated) {
       const row = existing.rows[0];
-      const hasPaidMiners = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
-      const isMiningActive = Boolean(row.mining_started) || hasPaidMiners;
-      const rate = computeMiningRate(
-        row.owned_miners,
-        row.mining_started,
-        row.mining_expires_at,
-        row.coins,
-      );
-      let accrued = roundMined(row.mined_usdt);
-      if (isMiningActive && rate > 0) {
-        const lastMinedMs = new Date(row.last_mined_at).getTime();
-        const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMinedMs) / 1000));
-        accrued = roundMined(Number(row.mined_usdt) + elapsedSec * rate);
-      }
+      const { accrued, rate } = computeCycleAccrual(row);
 
       const updated = await client.query(
         `UPDATE users
@@ -432,6 +443,11 @@ export async function syncUser({
              photo_url = COALESCE($3, photo_url),
              mined_usdt = $4,
              mining_rate_per_sec = $5,
+             mining_cycle_ends_at = CASE
+               WHEN (mining_started = TRUE OR owned_miners != '{}'::jsonb) AND mining_cycle_ends_at IS NULL
+                 THEN NOW() + INTERVAL '24 hours'
+               ELSE mining_cycle_ends_at
+             END,
              last_mined_at = NOW(),
              updated_at = NOW()
          WHERE telegram_id = $6
@@ -515,6 +531,7 @@ export async function getHydratedUserState(telegramId) {
       dailyYieldUsd,
       miningStarted: Boolean(u.mining_started) || Object.values(u.owned_miners || {}).some((v) => Number(v) > 0),
       miningExpiresAt: u.mining_expires_at || null,
+      miningCycleEndsAt: u.mining_cycle_ends_at || null,
       coins: Number(u.coins) || 0,
       giftBoxesAvailable: Number(u.gift_boxes_available) || 0,
       openedBoxes: u.opened_boxes || {},
@@ -575,26 +592,24 @@ export async function startStarterMining(telegramId) {
     const row = res.rows[0];
     if (row.is_banned) throw new Error("Account is suspended. Contact support.");
 
+    // Already started? Never reset/interrupt an active 24h cycle.
+    if (row.mining_started && row.mining_cycle_ends_at) {
+      await client.query("COMMIT");
+      return await getHydratedUserState(uid);
+    }
+
     const expiresAt = row.mining_expires_at
       ? new Date(row.mining_expires_at)
       : new Date(Date.now() + STARTER_PLAN.durationDays * 86400 * 1000);
     const rate = computeMiningRate(row.owned_miners, true, expiresAt, row.coins);
-
-    const hasPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
-    const wasActive = Boolean(row.mining_started) || hasPaid;
-    const oldRate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at, row.coins);
-    let accrued = roundMined(row.mined_usdt);
-    if (wasActive && oldRate > 0) {
-      const lastMs = new Date(row.last_mined_at).getTime();
-      const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMs) / 1000));
-      accrued = roundMined(accrued + elapsedSec * oldRate);
-    }
+    const { accrued } = computeCycleAccrual(row);
 
     await client.query(
       `UPDATE users
        SET mining_started = TRUE,
            mining_started_at = COALESCE(mining_started_at, NOW()),
            mining_expires_at = COALESCE(mining_expires_at, NOW() + INTERVAL '20 days'),
+           mining_cycle_ends_at = COALESCE(mining_cycle_ends_at, NOW() + INTERVAL '24 hours'),
            mined_usdt = $1,
            mining_rate_per_sec = $2,
            last_mined_at = NOW(),
@@ -624,39 +639,42 @@ export async function collectMining(telegramId) {
     const row = res.rows[0];
     if (row.is_banned) throw new Error("Account is suspended. Contact support.");
 
-    const hasPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
-    const isActive = Boolean(row.mining_started) || hasPaid;
-    const lastMinedMs = new Date(row.last_mined_at).getTime();
-    const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMinedMs) / 1000));
-    const rate = computeMiningRate(
+    const nowMs = Date.now();
+    if (row.mining_cycle_ends_at && nowMs < new Date(row.mining_cycle_ends_at).getTime()) {
+      throw new Error("Mining cycle is still running. Claim unlocks after 24 hours.");
+    }
+
+    const { accrued } = computeCycleAccrual(row, nowMs);
+    const collected = accrued;
+
+    const newBalance = roundUsdt(Number(row.total_balance_usdt) + collected);
+    const nextRate = computeMiningRate(
       row.owned_miners,
-      row.mining_started,
+      true,
       row.mining_expires_at,
       row.coins,
     );
-    const collected = isActive ? roundMined(Number(row.mined_usdt) + elapsedSec * rate) : roundMined(row.mined_usdt);
 
-    if (collected <= 0) {
-      await client.query("COMMIT");
-      return { collected: 0, state: await getHydratedUserState(uid) };
-    }
-
-    const newBalance = roundUsdt(Number(row.total_balance_usdt) + collected);
     await client.query(
       `UPDATE users
        SET total_balance_usdt = $1,
            mined_usdt = 0,
+           mining_started = TRUE,
+           mining_rate_per_sec = $2,
+           mining_cycle_ends_at = NOW() + INTERVAL '24 hours',
            last_mined_at = NOW(),
            updated_at = NOW()
-       WHERE telegram_id = $2`,
-      [newBalance, uid],
+       WHERE telegram_id = $3`,
+      [newBalance, nextRate, uid],
     );
 
-    await client.query(
-      `INSERT INTO transactions (telegram_id, type, title, amount_usdt, status)
-       VALUES ($1, 'mining', 'Mining Collected', $2, 'Completed')`,
-      [uid, collected],
-    );
+    if (collected > 0) {
+      await client.query(
+        `INSERT INTO transactions (telegram_id, type, title, amount_usdt, status)
+         VALUES ($1, 'mining', '24h Mining Claimed', $2, 'Completed')`,
+        [uid, collected],
+      );
+    }
 
     await client.query("COMMIT");
     return { collected, state: await getHydratedUserState(uid) };
@@ -691,20 +709,19 @@ export async function buyMiner(telegramId, machineId) {
       throw new Error("Insufficient deposit balance");
     }
 
-    // Accrue existing mining at OLD rate up to NOW() before boosting rate
-    const hadPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
-    const wasActive = Boolean(row.mining_started) || hadPaid;
-    const oldRate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at, row.coins);
-    let accrued = roundMined(row.mined_usdt);
-    if (wasActive && oldRate > 0) {
-      const lastMs = new Date(row.last_mined_at).getTime();
-      const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMs) / 1000));
-      accrued = roundMined(accrued + elapsedSec * oldRate);
-    }
+    const nowMs = Date.now();
+    const { accrued } = computeCycleAccrual(row, nowMs);
 
     const owned = { ...(row.owned_miners || {}), [machineId]: 1 };
     const newRate = computeMiningRate(owned, true, row.mining_expires_at, row.coins);
     const newDepositBal = roundUsdt(depositBal - machine.priceNum);
+
+    // Keep current 24h cycle if still active; otherwise start a fresh 24h cycle
+    const hasActiveCycle =
+      row.mining_cycle_ends_at && new Date(row.mining_cycle_ends_at).getTime() > nowMs;
+    const cycleExpr = hasActiveCycle
+      ? row.mining_cycle_ends_at
+      : new Date(nowMs + 86400 * 1000);
 
     await client.query(
       `UPDATE users
@@ -713,10 +730,11 @@ export async function buyMiner(telegramId, machineId) {
            mined_usdt = $3,
            mining_rate_per_sec = $4,
            mining_started = TRUE,
+           mining_cycle_ends_at = $5,
            last_mined_at = NOW(),
            updated_at = NOW()
-       WHERE telegram_id = $5`,
-      [newDepositBal, JSON.stringify(owned), accrued, newRate, uid],
+       WHERE telegram_id = $6`,
+      [newDepositBal, JSON.stringify(owned), accrued, newRate, cycleExpr, uid],
     );
 
     await client.query(
@@ -1518,6 +1536,7 @@ export async function adjustUserCoinsAdmin(telegramId, deltaCoins) {
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
     const nextCoins = Math.max(0, (Number(row.coins) || 0) + delta);
+    const { accrued } = computeCycleAccrual(row);
     const newRate = computeMiningRate(
       row.owned_miners,
       row.mining_started,
@@ -1525,8 +1544,14 @@ export async function adjustUserCoinsAdmin(telegramId, deltaCoins) {
       nextCoins,
     );
     await client.query(
-      `UPDATE users SET coins = $1, mining_rate_per_sec = $2, updated_at = NOW() WHERE telegram_id = $3`,
-      [nextCoins, newRate, String(telegramId)],
+      `UPDATE users
+       SET coins = $1,
+           mined_usdt = $2,
+           mining_rate_per_sec = $3,
+           last_mined_at = NOW(),
+           updated_at = NOW()
+       WHERE telegram_id = $4`,
+      [nextCoins, accrued, newRate, String(telegramId)],
     );
     await client.query("COMMIT");
     return nextCoins;
@@ -1614,6 +1639,10 @@ export async function toggleUserMiningAdmin(telegramId) {
       `UPDATE users
        SET mining_started = $1,
            mining_expires_at = $2,
+           mining_cycle_ends_at = CASE
+             WHEN $1 THEN COALESCE(mining_cycle_ends_at, NOW() + INTERVAL '24 hours')
+             ELSE mining_cycle_ends_at
+           END,
            mining_rate_per_sec = $3,
            last_mined_at = NOW(),
            updated_at = NOW()

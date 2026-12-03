@@ -482,6 +482,7 @@ const server = createServer(async (req, res) => {
       message.includes("Minimum") ||
       message.includes("No Mystery") ||
       message.includes("already") ||
+      message.includes("still running") ||
       message.includes("Unknown") ||
       message.includes("Unsupported") ||
       message.includes("Invalid") ||

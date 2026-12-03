@@ -129,10 +129,19 @@ export default function HomePage() {
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [earnSubTab, setEarnSubTab] = useState<EarnSubTab>("referral");
   const [walletSubView, setWalletSubView] = useState<"deposit" | "withdraw" | null>(null);
-  /** Live mining counter shown on Home; starts at 0.00000 until user clicks Start 1$ For 20 Day. */
+  /** Live mining counter shown on Home; starts at 0.00000000 until user clicks Start Mining. */
   const [minedUsdt, setMinedUsdt] = useState<number>(0);
   const [miningStarted, setMiningStarted] = useState<boolean>(false);
   const [starterExpiresAt, setStarterExpiresAt] = useState<string | null>(null);
+  const [cycleEndsAt, setCycleEndsAt] = useState<string | null>(null);
+  const [cycleRemainingSec, setCycleRemainingSec] = useState<number>(0);
+  const [cycleCompleted, setCycleCompleted] = useState<boolean>(false);
+  const syncAnchorRef = useRef<{
+    baseMined: number;
+    syncedAtMs: number;
+    ratePerSec: number;
+    cycleEndsMs: number | null;
+  }>({ baseMined: 0, syncedAtMs: Date.now(), ratePerSec: 0, cycleEndsMs: null });
   /** Static Wallet balance (does not tick automatically with live mining). */
   const [walletBalanceUsdt, setWalletBalanceUsdt] = useState<number>(0);
   const [depositBalanceUsdt, setDepositBalanceUsdt] = useState<number>(0);
@@ -157,9 +166,24 @@ export default function HomePage() {
   const applyHydratedState = useCallback((state: HydratedUserState) => {
     if (!state?.user) return;
     const u = state.user;
+    const cycleIso = u.miningCycleEndsAt ?? null;
+    const cycleMs = cycleIso ? new Date(cycleIso).getTime() : null;
+    const nowMs = Date.now();
+    const isDone = Boolean(u.miningStarted && cycleMs && nowMs >= cycleMs);
+
+    syncAnchorRef.current = {
+      baseMined: u.minedUsdt,
+      syncedAtMs: nowMs,
+      ratePerSec: u.miningRatePerSec || 0,
+      cycleEndsMs: cycleMs,
+    };
+
     setMinedUsdt(u.minedUsdt);
     setMiningStarted(Boolean(u.miningStarted));
     setStarterExpiresAt(u.miningExpiresAt ?? null);
+    setCycleEndsAt(cycleIso);
+    setCycleCompleted(isDone);
+    setCycleRemainingSec(cycleMs ? Math.max(0, Math.ceil((cycleMs - nowMs) / 1000)) : 0);
     setWalletBalanceUsdt(u.totalBalanceUsdt);
     setDepositBalanceUsdt(u.depositBalanceUsdt);
     setCoins(u.coins);
@@ -247,25 +271,51 @@ export default function HomePage() {
     Math.round(((starterActive ? 0.01 : 0) + coinBonusDaily + paidMinersDaily) * 100000) / 100000;
   const miningPerSecond = dailyYieldUsd > 0 ? dailyYieldUsd / 86400 : 0;
 
-  // Tick live mining counter smoothly only after mining is started
+  // Tick live mining counter & 24h cycle countdown smoothly at ~12.5 FPS without timer drift,
+  // stopping cleanly at exact 24h until the user taps Claim.
   useEffect(() => {
-    if (!miningStarted || miningPerSecond <= 0) return;
-    const intervalMs = 200;
-    const timer = window.setInterval(() => {
-      setMinedUsdt((prev) =>
-        Math.round((prev + miningPerSecond * (intervalMs / 1000)) * 100000000) / 100000000,
+    if (!miningStarted) return;
+    const updateTick = () => {
+      const anchor = syncAnchorRef.current;
+      const nowMs = Date.now();
+      const endMs = cycleEndsAt ? new Date(cycleEndsAt).getTime() : anchor.cycleEndsMs;
+      const effectiveNow = endMs ? Math.min(nowMs, endMs) : nowMs;
+      const elapsedSec = Math.max(0, (effectiveNow - anchor.syncedAtMs) / 1000);
+      const rate = miningPerSecond > 0 ? miningPerSecond : anchor.ratePerSec;
+      setMinedUsdt(
+        Math.round((anchor.baseMined + elapsedSec * rate) * 100000000) / 100000000,
       );
-    }, intervalMs);
+      if (endMs) {
+        const rem = Math.max(0, Math.ceil((endMs - nowMs) / 1000));
+        setCycleRemainingSec(rem);
+        setCycleCompleted(nowMs >= endMs);
+      } else {
+        setCycleCompleted(false);
+      }
+    };
+
+    updateTick();
+    const timer = window.setInterval(updateTick, 80);
     return () => window.clearInterval(timer);
-  }, [miningStarted, miningPerSecond]);
+  }, [miningStarted, miningPerSecond, cycleEndsAt]);
 
   const handleStartMining = useCallback(() => {
+    const nextEndIso = new Date(Date.now() + 86400 * 1000).toISOString();
+    syncAnchorRef.current = {
+      baseMined: minedUsdt,
+      syncedAtMs: Date.now(),
+      ratePerSec: dailyYieldUsd > 0 ? dailyYieldUsd / 86400 : 0.01 / 86400,
+      cycleEndsMs: new Date(nextEndIso).getTime(),
+    };
     setMiningStarted(true);
-    show(tr("Mining started! Earning +0.01$ USDT/day for 20 days.", "Майнинг запущен! +0.01$ USDT/день на 20 дней."));
+    setCycleEndsAt(nextEndIso);
+    setCycleCompleted(false);
+    setCycleRemainingSec(86400);
+    show(tr("24h mining cycle started!", "24ч цикл майнинга запущен!"));
     startMiningApi(user.telegramId)
       .then(({ state }) => applyHydratedState(state))
       .catch(() => {});
-  }, [show, tr, user.telegramId, applyHydratedState]);
+  }, [show, tr, user.telegramId, applyHydratedState, minedUsdt, dailyYieldUsd]);
 
   const handleBuyMachine = useCallback(
     async (id: string) => {
@@ -283,19 +333,18 @@ export default function HomePage() {
     setActiveTab("wallet");
   }, []);
 
-  // Home Mine Now: collect authoritative server-accrued mined USDT into Wallet balance
+  // Claim 24h completed cycle -> credits Wallet and immediately begins the next 24h cycle
   const handleMine = useCallback(async () => {
-    if (minedUsdt <= 0) return;
     try {
       const { collected, state } = await collectMiningApi(user.telegramId);
       applyHydratedState(state);
-      if (collected > 0) {
-        show(`+${collected.toFixed(5)} USDT ${tr("sent to Wallet!", "отправлено в кошелёк!")}`);
-      }
+      show(
+        `+${collected.toFixed(6)} USDT ${tr("claimed! Next 24h cycle started.", "зачислено! Новый цикл запущен.")}`,
+      );
     } catch (err: unknown) {
-      show(err instanceof Error ? err.message : "Collect failed");
+      show(err instanceof Error ? err.message : "Cycle still running");
     }
-  }, [minedUsdt, show, tr, user.telegramId, applyHydratedState]);
+  }, [show, tr, user.telegramId, applyHydratedState]);
 
   const handleQuickAction = useCallback(
     (id: string, label: string) => {
@@ -400,7 +449,10 @@ export default function HomePage() {
             <BalanceCard
               onMine={handleMine}
               onStartMining={handleStartMining}
+              onCycleHint={(msg) => show(msg)}
               miningStarted={miningStarted}
+              cycleCompleted={cycleCompleted}
+              cycleRemainingSec={cycleRemainingSec}
               balanceUsdt={minedUsdt}
               dailyYieldUsd={dailyYieldUsd}
               coins={coins}
