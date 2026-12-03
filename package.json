@@ -12,6 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@types/qrcode": "^1.5.6",
     "ethers": "^6.17.0",
     "lottie-web": "^5.13.0",

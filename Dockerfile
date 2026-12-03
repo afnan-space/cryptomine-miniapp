@@ -18,6 +18,9 @@ COPY --from=builder /app/bot.mjs /app/bot.mjs
 COPY --from=builder /app/admin-bot.mjs /app/admin-bot.mjs
 COPY --from=builder /app/admin-notify.mjs /app/admin-notify.mjs
 COPY --from=builder /app/hot-wallet.mjs /app/hot-wallet.mjs
+COPY --from=builder /app/receipt-generator.mjs /app/receipt-generator.mjs
 COPY --from=builder /app/src/assets/upgrade-banner.webp /app/src/assets/upgrade-banner.webp
+COPY --from=builder /app/src/assets/customer-review-template.jpg /app/src/assets/customer-review-template.jpg
+COPY --from=builder /app/src/assets/receipt-font.ttf /app/src/assets/receipt-font.ttf
 EXPOSE 80
 CMD sh -c "node /app/server.mjs & node /app/bot.mjs & node /app/admin-bot.mjs & exec nginx -g 'daemon off;'"

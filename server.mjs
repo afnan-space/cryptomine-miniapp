@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { sendWithdrawalAlertToAdmins } from "./admin-notify.mjs";
+import { sendUserWithdrawalReceipt } from "./receipt-generator.mjs";
 import {
   buyMiner,
   collectMining,
@@ -414,21 +415,16 @@ const server = createServer(async (req, res) => {
         if (
           result.status === "Completed" &&
           result.notificationPayload.txHash &&
-          /^\d+$/.test(String(authTelegramId)) &&
-          process.env.TELEGRAM_BOT_TOKEN
+          /^\d+$/.test(String(authTelegramId))
         ) {
-          const scanUrl =
-            result.notificationPayload.bscScanUrl ||
-            `https://bscscan.com/tx/${result.notificationPayload.txHash}`;
-          fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              chat_id: String(authTelegramId),
-              text: `✅ <b>Withdrawal Paid Automatically!</b>\nAmount: <code>${Number(result.amount).toFixed(4)} USDT</code>\n🔗 Tx Hash: <code>${result.notificationPayload.txHash}</code>\n🔍 BscScan: ${scanUrl}`,
-              parse_mode: "HTML",
-              disable_web_page_preview: true,
-            }),
+          sendUserWithdrawalReceipt({
+            telegramId: authTelegramId,
+            amountUsdt: result.amount,
+            coinSymbol: body.coinSymbol || "USDT",
+            network: body.network || "BEP20",
+            address: body.address,
+            txHash: result.notificationPayload.txHash,
+            createdAt: new Date(),
           }).catch(() => {});
         }
       }

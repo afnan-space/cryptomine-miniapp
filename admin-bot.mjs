@@ -1,4 +1,5 @@
 import { buildWithdrawalNotificationView } from "./admin-notify.mjs";
+import { sendUserWithdrawalReceipt } from "./receipt-generator.mjs";
 import {
   adjustUserBalanceAdmin,
   adjustUserCoinsAdmin,
@@ -998,12 +999,15 @@ async function handleCallbackQuery(cb) {
         callback_query_id: cb.id,
         text: `✅ Paid #${tx.id} (${tx.tx_ref ? tx.tx_ref.slice(0, 10) + "..." : "OK"})`,
       });
-      const bscLine = tx.bscScanUrl ? `\n🔍 BscScan: ${escapeHtml(tx.bscScanUrl)}` : "";
-      const txLine = tx.tx_ref ? `\n🔗 Tx Hash: <code>${escapeHtml(tx.tx_ref)}</code>` : "";
-      await notifyUserViaMainBot(
-        tx.telegram_id,
-        `✅ <b>Withdrawal Confirmed &amp; Paid!</b>\nAmount: <code>${formatNum(tx.amount_usdt, 4)} USDT</code>\nAddress: <code>${escapeHtml(tx.address || "-")}</code>${txLine}${bscLine}`,
-      );
+      await sendUserWithdrawalReceipt({
+        telegramId: tx.telegram_id,
+        amountUsdt: tx.amount_usdt,
+        coinSymbol: tx.coin_symbol || "USDT",
+        network: tx.network || "BEP20",
+        address: tx.address,
+        txHash: tx.tx_ref,
+        createdAt: new Date(),
+      });
       if (origin === "notif") {
         const notifData = await getWithdrawalNotificationData(txId, { autoPay: false });
         if (notifData) {
