@@ -47,7 +47,9 @@ export default function MobileOnlyGate() {
     <div className="flex min-h-dvh w-full flex-col items-center justify-between bg-white px-6 py-8 text-slate-900 select-none">
       <div className="flex w-full max-w-[360px] flex-1 flex-col items-center justify-center text-center">
         {/* 404 Lottie Animation */}
-        <div ref={lottieRef} className="h-48 w-56" aria-hidden />
+        <div className="flex h-52 w-full max-w-[330px] items-center justify-center overflow-hidden">
+          <div ref={lottieRef} className="h-72 w-72 shrink-0 scale-[1.22]" aria-hidden />
+        </div>
 
         <h1 className="mt-1 text-[23px] font-extrabold tracking-tight text-[#0f172a]">
           Mobile Telegram Only
