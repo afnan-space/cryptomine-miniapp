@@ -67,6 +67,11 @@ export const REFERRAL_REWARDS = {
   minDepositUsd: 3,
 };
 
+export const STARTER_PLAN = {
+  dailyYieldUsd: 0.01,
+  durationDays: 20,
+};
+
 let initPromise = null;
 
 export async function initDb() {
@@ -80,13 +85,16 @@ export async function initDb() {
           photo_url TEXT,
           total_balance_usdt DOUBLE PRECISION NOT NULL DEFAULT 0,
           deposit_balance_usdt DOUBLE PRECISION NOT NULL DEFAULT 0,
-          mined_usdt DOUBLE PRECISION NOT NULL DEFAULT 0.00025,
-          mining_rate_per_sec DOUBLE PRECISION NOT NULL DEFAULT 0.00028,
+          mined_usdt DOUBLE PRECISION NOT NULL DEFAULT 0,
+          mining_rate_per_sec DOUBLE PRECISION NOT NULL DEFAULT 0,
+          mining_started BOOLEAN NOT NULL DEFAULT FALSE,
+          mining_started_at TIMESTAMPTZ,
+          mining_expires_at TIMESTAMPTZ,
           last_mined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           coins INTEGER NOT NULL DEFAULT 0,
           gift_boxes_available INTEGER NOT NULL DEFAULT 3,
           opened_boxes JSONB NOT NULL DEFAULT '{}'::jsonb,
-          owned_miners JSONB NOT NULL DEFAULT '{"m5": 1}'::jsonb,
+          owned_miners JSONB NOT NULL DEFAULT '{}'::jsonb,
           refer_code TEXT UNIQUE,
           referred_by TEXT REFERENCES users(telegram_id) ON DELETE SET NULL,
           total_refer INTEGER NOT NULL DEFAULT 0,
@@ -156,24 +164,43 @@ export async function initDb() {
         CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(telegram_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_deposit_sessions_user ON deposit_sessions(telegram_id, coin_id, expires_at DESC);
         CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(telegram_id, created_at DESC);
+
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_expires_at TIMESTAMPTZ;
+        ALTER TABLE users ALTER COLUMN mined_usdt SET DEFAULT 0;
+        ALTER TABLE users ALTER COLUMN mining_rate_per_sec SET DEFAULT 0;
+        ALTER TABLE users ALTER COLUMN owned_miners SET DEFAULT '{}'::jsonb;
       `);
     })();
   }
   return initPromise;
 }
 
-function computeMiningRate(ownedMiners) {
-  if (!ownedMiners || typeof ownedMiners !== "object") return 0.00028;
-  let total = 0;
-  for (const [id, lvl] of Object.entries(ownedMiners)) {
-    const levelNum = Number(lvl) || 0;
-    if (levelNum <= 0) continue;
-    const machine = MINER_CATALOG[id];
-    if (machine) {
-      total += 0.00028 * (machine.priceNum / 3) * levelNum;
+function computeDailyYieldUsd(ownedMiners, miningStarted = false, miningExpiresAt = null) {
+  let daily = 0;
+  const starterActive =
+    Boolean(miningStarted) &&
+    (!miningExpiresAt || Date.now() < new Date(miningExpiresAt).getTime());
+  if (starterActive) {
+    daily += STARTER_PLAN.dailyYieldUsd;
+  }
+  if (ownedMiners && typeof ownedMiners === "object") {
+    for (const [id, lvl] of Object.entries(ownedMiners)) {
+      const levelNum = Number(lvl) || 0;
+      if (levelNum <= 0) continue;
+      const machine = MINER_CATALOG[id];
+      if (machine) {
+        daily += machine.dailyYield * levelNum;
+      }
     }
   }
-  return total > 0 ? Math.round(total * 100000000) / 100000000 : 0.00028;
+  return Math.round(daily * 100000) / 100000;
+}
+
+function computeMiningRate(ownedMiners, miningStarted = false, miningExpiresAt = null) {
+  const daily = computeDailyYieldUsd(ownedMiners, miningStarted, miningExpiresAt);
+  return daily > 0 ? daily / 86400 : 0;
 }
 
 function normalizeHandle(username) {
@@ -184,6 +211,10 @@ function normalizeHandle(username) {
 
 function roundUsdt(val) {
   return Math.round((Number(val) || 0) * 100000) / 100000;
+}
+
+function roundMined(val) {
+  return Math.round((Number(val) || 0) * 100000000) / 100000000;
 }
 
 async function applyReferralAttribution(client, userRow, rawRefParam) {
@@ -301,9 +332,10 @@ export async function syncUser({
     if (existing.rows.length === 0) {
       const inserted = await client.query(
         `INSERT INTO users (
-           telegram_id, username, first_name, photo_url, refer_code
+           telegram_id, username, first_name, photo_url, refer_code,
+           mined_usdt, mining_rate_per_sec, mining_started, owned_miners
          )
-         VALUES ($1, $2, $3, $4, $5)
+         VALUES ($1, $2, $3, $4, $5, 0, 0, FALSE, '{}'::jsonb)
          ON CONFLICT (telegram_id) DO NOTHING
          RETURNING *`,
         [uid, cleanUsername, firstName, photoUrl, referCode],
@@ -316,9 +348,9 @@ export async function syncUser({
         await client.query(
           `INSERT INTO notifications (telegram_id, category, title_en, title_ru, body_en, body_ru)
            VALUES
-             ($1, 'system', 'Starter Stone Miner Active', 'Стартовый Stone Miner активен',
-              'Your Stone Miner is generating 0.00028 USDT/sec. Tap Mine Now anytime to collect.',
-              'Ваш Stone Miner приносит 0.00028 USDT/сек. Нажмите «Майнить», чтобы забрать доход.')`,
+             ($1, 'system', 'Start Your 20-Day Mining Plan', 'Запустите майнинг на 20 дней',
+              'Tap "Start 1$ For 20 Day" on Home to begin earning 0.01$ USDT per day.',
+              'Нажмите «Start 1$ For 20 Day» на главной, чтобы получать 0.01$ USDT в день.')`,
           [uid],
         );
       } else {
@@ -331,11 +363,15 @@ export async function syncUser({
 
     if (!justCreated) {
       const row = existing.rows[0];
-      // Accrue mining earned since last_mined_at
-      const lastMinedMs = new Date(row.last_mined_at).getTime();
-      const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMinedMs) / 1000));
-      const rate = Number(row.mining_rate_per_sec) || computeMiningRate(row.owned_miners);
-      const accrued = roundUsdt(Number(row.mined_usdt) + elapsedSec * rate);
+      const hasPaidMiners = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+      const isMiningActive = Boolean(row.mining_started) || hasPaidMiners;
+      const rate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at);
+      let accrued = roundMined(row.mined_usdt);
+      if (isMiningActive && rate > 0) {
+        const lastMinedMs = new Date(row.last_mined_at).getTime();
+        const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMinedMs) / 1000));
+        accrued = roundMined(Number(row.mined_usdt) + elapsedSec * rate);
+      }
 
       const updated = await client.query(
         `UPDATE users
@@ -407,6 +443,12 @@ export async function getHydratedUserState(telegramId) {
   if (userRes.rows.length === 0) return null;
   const u = userRes.rows[0];
 
+  const dailyYieldUsd = computeDailyYieldUsd(
+    u.owned_miners || {},
+    u.mining_started,
+    u.mining_expires_at,
+  );
+
   return {
     user: {
       telegramId: u.telegram_id,
@@ -415,12 +457,15 @@ export async function getHydratedUserState(telegramId) {
       photoUrl: u.photo_url,
       totalBalanceUsdt: roundUsdt(u.total_balance_usdt),
       depositBalanceUsdt: roundUsdt(u.deposit_balance_usdt),
-      minedUsdt: roundUsdt(u.mined_usdt),
-      miningRatePerSec: Number(u.mining_rate_per_sec) || 0.00028,
+      minedUsdt: roundMined(u.mined_usdt),
+      miningRatePerSec: dailyYieldUsd > 0 ? dailyYieldUsd / 86400 : 0,
+      dailyYieldUsd,
+      miningStarted: Boolean(u.mining_started) || Object.values(u.owned_miners || {}).some((v) => Number(v) > 0),
+      miningExpiresAt: u.mining_expires_at || null,
       coins: Number(u.coins) || 0,
       giftBoxesAvailable: Number(u.gift_boxes_available) || 0,
       openedBoxes: u.opened_boxes || {},
-      ownedMiners: u.owned_miners || { m5: 1 },
+      ownedMiners: u.owned_miners || {},
       referCode: u.refer_code || u.telegram_id,
       referredBy: u.referred_by || null,
       totalRefer: Number(u.total_refer) || 0,
@@ -466,6 +511,43 @@ export async function getHydratedUserState(telegramId) {
   };
 }
 
+export async function startStarterMining(telegramId) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
+    if (res.rows.length === 0) throw new Error("User not found");
+    const row = res.rows[0];
+
+    const expiresAt = row.mining_expires_at
+      ? new Date(row.mining_expires_at)
+      : new Date(Date.now() + STARTER_PLAN.durationDays * 86400 * 1000);
+    const rate = computeMiningRate(row.owned_miners, true, expiresAt);
+
+    await client.query(
+      `UPDATE users
+       SET mining_started = TRUE,
+           mining_started_at = COALESCE(mining_started_at, NOW()),
+           mining_expires_at = COALESCE(mining_expires_at, NOW() + INTERVAL '20 days'),
+           mining_rate_per_sec = $1,
+           last_mined_at = NOW(),
+           updated_at = NOW()
+       WHERE telegram_id = $2`,
+      [rate, uid],
+    );
+
+    await client.query("COMMIT");
+    return await getHydratedUserState(uid);
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function collectMining(telegramId, clientMinedUsdt = null) {
   await initDb();
   const uid = String(telegramId).trim();
@@ -478,12 +560,12 @@ export async function collectMining(telegramId, clientMinedUsdt = null) {
 
     const lastMinedMs = new Date(row.last_mined_at).getTime();
     const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMinedMs) / 1000));
-    const rate = Number(row.mining_rate_per_sec) || computeMiningRate(row.owned_miners);
-    const serverAccrued = roundUsdt(Number(row.mined_usdt) + elapsedSec * rate);
+    const rate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at);
+    const serverAccrued = roundMined(Number(row.mined_usdt) + elapsedSec * rate);
     // Allow minor client tick tolerance up to +0.05 USDT
     const collected =
       typeof clientMinedUsdt === "number" && clientMinedUsdt > serverAccrued && clientMinedUsdt - serverAccrued < 0.05
-        ? roundUsdt(clientMinedUsdt)
+        ? roundMined(clientMinedUsdt)
         : serverAccrued;
 
     if (collected <= 0) {
@@ -536,8 +618,8 @@ export async function buyMiner(telegramId, machineId) {
       throw new Error("Insufficient deposit balance");
     }
 
-    const owned = { ...(row.owned_miners || { m5: 1 }), [machineId]: 1 };
-    const newRate = computeMiningRate(owned);
+    const owned = { ...(row.owned_miners || {}), [machineId]: 1 };
+    const newRate = computeMiningRate(owned, row.mining_started, row.mining_expires_at);
     const newDepositBal = roundUsdt(depositBal - machine.priceNum);
 
     await client.query(
@@ -545,6 +627,7 @@ export async function buyMiner(telegramId, machineId) {
        SET deposit_balance_usdt = $1,
            owned_miners = $2::jsonb,
            mining_rate_per_sec = $3,
+           mining_started = TRUE,
            updated_at = NOW()
        WHERE telegram_id = $4`,
       [newDepositBal, JSON.stringify(owned), newRate, uid],

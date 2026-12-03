@@ -7,6 +7,9 @@ export interface DbUserProfile {
   depositBalanceUsdt: number;
   minedUsdt: number;
   miningRatePerSec: number;
+  dailyYieldUsd: number;
+  miningStarted: boolean;
+  miningExpiresAt: string | null;
   coins: number;
   giftBoxesAvailable: number;
   openedBoxes: Record<string, number>;
@@ -85,6 +88,10 @@ export function syncUserState(payload: {
   startParam?: string | null;
 }): Promise<HydratedUserState> {
   return postApi<HydratedUserState>("/api/user/sync", payload);
+}
+
+export function startMiningApi(telegramId: string): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/mining/start", { telegramId });
 }
 
 export function collectMiningApi(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import BalanceCard from "../components/BalanceCard";
 import BottomNavbar, { type TabId } from "../components/BottomNavbar";
 import ProfileBar from "../components/ProfileBar";
@@ -16,19 +16,22 @@ import {
   markNotificationReadApi,
   openBoxApi,
   resetBoxesApi,
+  startMiningApi,
   submitWithdrawApi,
   syncUserState,
   type DbReferralItem,
   type DbTransactionItem,
   type HydratedUserState,
 } from "../config/api";
-import MinersPage from "./MinersPage";
-import TasksPage from "./TasksPage";
-import EarnPage, { type EarnSubTab } from "./EarnPage";
-import WalletPage from "./WalletPage";
+import type { EarnSubTab } from "./EarnPage";
 import { useTelegramUser } from "../telegram/useTelegramUser";
 import { useLang } from "../i18n/LanguageContext";
 import { IconBell, IconPickaxe, IconReferral } from "../components/icons";
+
+const MinersPage = lazy(() => import("./MinersPage"));
+const TasksPage = lazy(() => import("./TasksPage"));
+const EarnPage = lazy(() => import("./EarnPage"));
+const WalletPage = lazy(() => import("./WalletPage"));
 
 interface NotificationItem {
   id: string;
@@ -126,8 +129,10 @@ export default function HomePage() {
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [earnSubTab, setEarnSubTab] = useState<EarnSubTab>("referral");
   const [walletSubView, setWalletSubView] = useState<"deposit" | "withdraw" | null>(null);
-  /** Live mining counter shown on Home; transferred to Wallet only when tapping Mine Now. */
-  const [minedUsdt, setMinedUsdt] = useState<number>(MINING_DATA.balanceUsdt);
+  /** Live mining counter shown on Home; starts at 0.00000 until user clicks Start 1$ For 20 Day. */
+  const [minedUsdt, setMinedUsdt] = useState<number>(0);
+  const [miningStarted, setMiningStarted] = useState<boolean>(false);
+  const [starterExpiresAt, setStarterExpiresAt] = useState<string | null>(null);
   /** Static Wallet balance (does not tick automatically with live mining). */
   const [walletBalanceUsdt, setWalletBalanceUsdt] = useState<number>(0);
   const [depositBalanceUsdt, setDepositBalanceUsdt] = useState<number>(0);
@@ -140,8 +145,8 @@ export default function HomePage() {
   const [history, setHistory] = useState<DbTransactionItem[]>([]);
   const [hasDeposited, setHasDeposited] = useState(false);
   const [giftBoxesAvailable, setGiftBoxesAvailable] = useState<number>(MINING_DATA.giftBoxesAvailable);
-  /** Ownership: machine id → owned level (0/absent = not bought). Starter miner: m5 (Stone Miner) */
-  const [ownedLevels, setOwnedLevels] = useState<Record<string, number>>({ m5: 1 });
+  /** Ownership: machine id → owned level (0/absent = not bought). */
+  const [ownedLevels, setOwnedLevels] = useState<Record<string, number>>({});
   /** Opened mystery gift boxes: box id → USD reward won. */
   const [openedBoxes, setOpenedBoxes] = useState<Record<string, number>>({});
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
@@ -153,6 +158,8 @@ export default function HomePage() {
     if (!state?.user) return;
     const u = state.user;
     setMinedUsdt(u.minedUsdt);
+    setMiningStarted(Boolean(u.miningStarted));
+    setStarterExpiresAt(u.miningExpiresAt ?? null);
     setWalletBalanceUsdt(u.totalBalanceUsdt);
     setDepositBalanceUsdt(u.depositBalanceUsdt);
     setCoins(u.coins);
@@ -162,7 +169,7 @@ export default function HomePage() {
     setReferralBonusUsdt(u.referralBonusUsdt);
     setHasDeposited(u.hasDeposited);
     setGiftBoxesAvailable(u.giftBoxesAvailable);
-    setOwnedLevels(u.ownedMiners || { m5: 1 });
+    setOwnedLevels(u.ownedMiners || {});
     setOpenedBoxes(u.openedBoxes || {});
     setHistory(state.history || []);
     setReferrals(state.referrals || []);
@@ -215,24 +222,36 @@ export default function HomePage() {
 
   const unreadNotifCount = notifications.filter((n) => n.unread).length;
 
-  // Total live mining rate (USDT/sec) from owned rigs; starter Stone Miner ticks at 0.00028
-  const miningPerSecond =
-    Object.entries(ownedLevels).reduce((total, [id, lvl]) => {
-      if (lvl <= 0) return total;
-      const machine = MINERS.find((m) => m.id === id);
-      return total + (machine ? 0.00028 * (machine.priceNum / 3) * lvl : 0);
-    }, 0) || 0.00028;
+  // Total daily yield (USD/day) & per-second rate: 0.01$/day starter plan for 20 days + owned miners
+  const starterActive =
+    miningStarted && (!starterExpiresAt || Date.now() < new Date(starterExpiresAt).getTime());
+  const paidMinersDaily = Object.entries(ownedLevels).reduce((total, [id, lvl]) => {
+    if (lvl <= 0) return total;
+    const machine = MINERS.find((m) => m.id === id);
+    return total + (machine ? machine.dailyYield * lvl : 0);
+  }, 0);
+  const dailyYieldUsd = Math.round(((starterActive ? 0.01 : 0) + paidMinersDaily) * 100000) / 100000;
+  const miningPerSecond = dailyYieldUsd > 0 ? dailyYieldUsd / 86400 : 0;
 
-  // Tick live mining counter smoothly in the Home balance box only
+  // Tick live mining counter smoothly only after mining is started
   useEffect(() => {
+    if (!miningStarted || miningPerSecond <= 0) return;
     const intervalMs = 200;
     const timer = window.setInterval(() => {
       setMinedUsdt((prev) =>
-        Math.round((prev + miningPerSecond * (intervalMs / 1000)) * 100000) / 100000,
+        Math.round((prev + miningPerSecond * (intervalMs / 1000)) * 100000000) / 100000000,
       );
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [miningPerSecond]);
+  }, [miningStarted, miningPerSecond]);
+
+  const handleStartMining = useCallback(() => {
+    setMiningStarted(true);
+    show(tr("Mining started! Earning +0.01$ USDT/day for 20 days.", "Майнинг запущен! +0.01$ USDT/день на 20 дней."));
+    startMiningApi(user.telegramId)
+      .then(({ state }) => applyHydratedState(state))
+      .catch(() => {});
+  }, [show, tr, user.telegramId, applyHydratedState]);
 
   const handleBuyMachine = useCallback(
     (id: string) => {
@@ -240,6 +259,7 @@ export default function HomePage() {
       if (machine) {
         setDepositBalanceUsdt((prev) => Math.max(0, Math.round((prev - machine.priceNum) * 100) / 100));
       }
+      setMiningStarted(true);
       setOwnedLevels((prev) => ({ ...prev, [id]: 1 }));
       buyMinerApi(user.telegramId, id)
         .then(({ state }) => applyHydratedState(state))
@@ -369,73 +389,77 @@ export default function HomePage() {
           <main className="flex flex-1 flex-col justify-end pb-[calc(min(14.5vw,3.5rem)+0.85rem+env(safe-area-inset-bottom,0px))]">
             <BalanceCard
               onMine={handleMine}
+              onStartMining={handleStartMining}
+              miningStarted={miningStarted}
               balanceUsdt={minedUsdt}
-              miningPerSecond={miningPerSecond}
+              dailyYieldUsd={dailyYieldUsd}
             />
             <QuickActions onAction={handleQuickAction} />
             <UpgradeBanner onClick={handleUpgrade} />
           </main>
         ) : (
           <main className="flex-1 pb-[calc(min(14.5vw,3.5rem)+1.4rem+env(safe-area-inset-bottom,0px))] pt-[calc(env(safe-area-inset-top,0px)+1rem)]">
-            {activeTab === "miners" ? (
-              <MinersPage
-                ownedLevels={ownedLevels}
-                depositBalance={depositBalanceUsdt}
-                onBuy={handleBuyMachine}
-                onOpenDeposit={handleOpenDeposit}
-                onNotify={show}
-              />
-            ) : activeTab === "tasks" ? (
-              <TasksPage
-                boxesAvailable={giftBoxesAvailable}
-                openedBoxes={openedBoxes}
-                onOpenBox={handleOpenBox}
-                onResetBoxes={handleResetBoxes}
-                onGoToRefer={() => {
-                  setEarnSubTab("referral");
-                  setActiveTab("earn");
-                }}
-                onNotify={show}
-                onBack={() => setActiveTab("home")}
-              />
-            ) : activeTab === "earn" ? (
-              <EarnPage
-                initialSubTab={earnSubTab}
-                referCode={referCode}
-                totalRefer={totalRefer}
-                referralBonusUsdt={referralBonusUsdt}
-                referrals={referrals}
-                onBack={() => setActiveTab("home")}
-                onNotify={show}
-              />
-            ) : activeTab === "wallet" ? (
-              <WalletPage
-                onBack={() => setActiveTab("home")}
-                telegramId={user.telegramId}
-                balanceUsdt={walletBalanceUsdt}
-                depositBalanceUsdt={depositBalanceUsdt}
-                coins={coins}
-                totalWithdrawnUsdt={totalWithdrawnUsdt}
-                historyItems={history}
-                subView={walletSubView}
-                onSubViewChange={setWalletSubView}
-                onDepositCredited={async (payload) => {
-                  const { state } = await creditDepositApi({
-                    telegramId: user.telegramId,
-                    ...payload,
-                  });
-                  applyHydratedState(state);
-                }}
-                onWithdrawSubmitted={async (payload) => {
-                  const { state } = await submitWithdrawApi({
-                    telegramId: user.telegramId,
-                    ...payload,
-                  });
-                  applyHydratedState(state);
-                }}
-                onNotify={show}
-              />
-            ) : null}
+            <Suspense fallback={null}>
+              {activeTab === "miners" ? (
+                <MinersPage
+                  ownedLevels={ownedLevels}
+                  depositBalance={depositBalanceUsdt}
+                  onBuy={handleBuyMachine}
+                  onOpenDeposit={handleOpenDeposit}
+                  onNotify={show}
+                />
+              ) : activeTab === "tasks" ? (
+                <TasksPage
+                  boxesAvailable={giftBoxesAvailable}
+                  openedBoxes={openedBoxes}
+                  onOpenBox={handleOpenBox}
+                  onResetBoxes={handleResetBoxes}
+                  onGoToRefer={() => {
+                    setEarnSubTab("referral");
+                    setActiveTab("earn");
+                  }}
+                  onNotify={show}
+                  onBack={() => setActiveTab("home")}
+                />
+              ) : activeTab === "earn" ? (
+                <EarnPage
+                  initialSubTab={earnSubTab}
+                  referCode={referCode}
+                  totalRefer={totalRefer}
+                  referralBonusUsdt={referralBonusUsdt}
+                  referrals={referrals}
+                  onBack={() => setActiveTab("home")}
+                  onNotify={show}
+                />
+              ) : activeTab === "wallet" ? (
+                <WalletPage
+                  onBack={() => setActiveTab("home")}
+                  telegramId={user.telegramId}
+                  balanceUsdt={walletBalanceUsdt}
+                  depositBalanceUsdt={depositBalanceUsdt}
+                  coins={coins}
+                  totalWithdrawnUsdt={totalWithdrawnUsdt}
+                  historyItems={history}
+                  subView={walletSubView}
+                  onSubViewChange={setWalletSubView}
+                  onDepositCredited={async (payload) => {
+                    const { state } = await creditDepositApi({
+                      telegramId: user.telegramId,
+                      ...payload,
+                    });
+                    applyHydratedState(state);
+                  }}
+                  onWithdrawSubmitted={async (payload) => {
+                    const { state } = await submitWithdrawApi({
+                      telegramId: user.telegramId,
+                      ...payload,
+                    });
+                    applyHydratedState(state);
+                  }}
+                  onNotify={show}
+                />
+              ) : null}
+            </Suspense>
           </main>
         )}
       </div>

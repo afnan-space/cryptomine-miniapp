@@ -10,6 +10,7 @@ import {
   pool,
   resetOpenedBoxes,
   saveDepositSessionDb,
+  startStarterMining,
   submitWithdraw,
   syncUser,
 } from "./db.mjs";
@@ -92,6 +93,12 @@ const server = createServer(async (req, res) => {
         startParam: body.startParam ?? null,
       });
       sendJson(res, 200, state);
+      return;
+    }
+
+    if (path === "/api/mining/start") {
+      const state = await startStarterMining(body.telegramId);
+      sendJson(res, 200, { state });
       return;
     }
 

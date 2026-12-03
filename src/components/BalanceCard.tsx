@@ -1,4 +1,4 @@
-import { MINING_DATA, formatUsdt } from "../config/appData";
+import { formatUsdt } from "../config/appData";
 import { useLang } from "../i18n/LanguageContext";
 import usdtLogo from "../assets/usdt-logo.png";
 import { IconPickaxe } from "./icons";
@@ -8,24 +8,35 @@ const DIGIT_STYLE =
 const PUNCT_STYLE =
   "inline-block w-[0.28em] text-center bg-gradient-to-b from-gold-300 via-gold-400 to-gold-600 bg-clip-text text-transparent";
 
-/** Floating glass card over the lower mining scene: live mining USDT balance + Mine Now. */
+/** Floating glass card over the lower mining scene: live mining USDT balance + Start / Mine Now. */
 export default function BalanceCard({
   onMine,
-  balanceUsdt = MINING_DATA.balanceUsdt,
-  miningPerSecond = 0.00028,
+  onStartMining,
+  miningStarted = false,
+  balanceUsdt = 0,
+  dailyYieldUsd = 0.01,
 }: {
   onMine: () => void;
+  onStartMining?: () => void;
+  miningStarted?: boolean;
   balanceUsdt?: number;
-  miningPerSecond?: number;
+  dailyYieldUsd?: number;
 }) {
   const { tr } = useLang();
   const formattedBalance = formatUsdt(balanceUsdt, 5);
+  const displayDaily = miningStarted ? dailyYieldUsd : 0;
 
   return (
     <section className="relative z-20 mx-3 mt-1">
       <div className="card-glass px-4 pb-3 pt-3">
         <div className="flex items-center justify-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)] animate-pulse" />
+          <span
+            className={`h-2 w-2 rounded-full ${
+              miningStarted
+                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)] animate-pulse"
+                : "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
+            }`}
+          />
           <p className="text-center text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
             {tr("Total Balance", "Общий баланс")}
           </p>
@@ -56,13 +67,26 @@ export default function BalanceCard({
         </div>
 
         <p className="mt-1.5 text-center text-[11px] font-semibold text-emerald-400/90 tabular-nums">
-          {tr("Mining", "Майнинг")} +{formatUsdt(miningPerSecond, 5)} USDT/{tr("perday", "день")}
+          {miningStarted
+            ? `${tr("Mining", "Майнинг")} +${formatUsdt(displayDaily, 2)} USDT/${tr("day", "день")}`
+            : tr("Mining +0.01$ / Day • Free 20-Day Plan", "Майнинг +0.01$ / день • План на 20 дней")}
         </p>
 
-        <button type="button" className="btn-gold mt-2.5" onClick={onMine}>
-          <IconPickaxe className="h-5 w-5" strokeWidth={2.2} />
-          {tr("Mine Now", "Майнить")}
-        </button>
+        {miningStarted ? (
+          <button type="button" className="btn-gold mt-2.5" onClick={onMine}>
+            <IconPickaxe className="h-5 w-5" strokeWidth={2.2} />
+            {tr("Mine Now", "Майнить")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn-gold mt-2.5"
+            onClick={() => onStartMining?.()}
+          >
+            <IconPickaxe className="h-5 w-5" strokeWidth={2.2} />
+            {tr("Start 1$ For 20 Day", "Start 1$ For 20 Day")}
+          </button>
+        )}
       </div>
     </section>
   );

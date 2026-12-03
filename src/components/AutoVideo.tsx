@@ -10,10 +10,12 @@ export default function AutoVideo({
   src,
   className,
   poster,
+  onReady,
 }: {
   src: string;
   className?: string;
   poster?: string;
+  onReady?: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
 
@@ -30,13 +32,12 @@ export default function AutoVideo({
     };
 
     tryPlay();
-    // if playback hasn't advanced shortly after play(), nudge it again
     const retry = setTimeout(() => {
       if (!cancelled && video.paused) tryPlay();
-    }, 600);
+    }, 500);
     const retry2 = setTimeout(() => {
       if (!cancelled && video.paused) tryPlay();
-    }, 1500);
+    }, 1400);
 
     return () => {
       cancelled = true;
@@ -50,6 +51,8 @@ export default function AutoVideo({
       ref={ref}
       src={src}
       poster={poster}
+      onPlaying={onReady}
+      onCanPlay={onReady}
       className={className}
       autoPlay
       muted
