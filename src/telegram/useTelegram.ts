@@ -15,6 +15,8 @@ export interface TelegramUserData {
 interface TelegramWebApp {
   ready: () => void;
   expand: () => void;
+  platform?: string;
+  initData?: string;
   initDataUnsafe?: {
     start_param?: string;
     user?: {
@@ -84,6 +86,25 @@ export function getStartParam(): string | null {
 
 export function isRunningInTelegram(): boolean {
   return Boolean(window.Telegram?.WebApp?.initDataUnsafe?.user);
+}
+
+const MOBILE_TELEGRAM_PLATFORMS = new Set(["android", "android_x", "ios"]);
+
+/**
+ * Strictly allows opening only inside Telegram mobile app (Android or iOS).
+ * Blocks standard web browsers, Telegram Web (web/weba/webk), and Telegram Desktop (tdesktop/macos).
+ */
+export function isMobileTelegramClient(): boolean {
+  const tg = window.Telegram?.WebApp;
+  if (!tg) return false;
+  const platform = (tg.platform ?? "").toLowerCase();
+  const hasTelegramUser = Boolean(
+    tg.initData && tg.initData.length > 0 && tg.initDataUnsafe?.user?.id,
+  );
+  const isMobilePlatform = MOBILE_TELEGRAM_PLATFORMS.has(platform);
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isMobileUa = /Android|iPhone|iPad|iPod/i.test(ua);
+  return hasTelegramUser && isMobilePlatform && isMobileUa;
 }
 
 /** Open an external link via the Telegram client when available. */
