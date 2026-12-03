@@ -15,6 +15,9 @@ COPY --from=builder /app/package.json /app/package.json
 COPY --from=builder /app/db.mjs /app/db.mjs
 COPY --from=builder /app/server.mjs /app/server.mjs
 COPY --from=builder /app/bot.mjs /app/bot.mjs
+COPY --from=builder /app/admin-bot.mjs /app/admin-bot.mjs
+COPY --from=builder /app/admin-notify.mjs /app/admin-notify.mjs
+COPY --from=builder /app/hot-wallet.mjs /app/hot-wallet.mjs
 COPY --from=builder /app/src/assets/upgrade-banner.webp /app/src/assets/upgrade-banner.webp
 EXPOSE 80
-CMD sh -c "node /app/server.mjs & node /app/bot.mjs & exec nginx -g 'daemon off;'"
+CMD sh -c "node /app/server.mjs & node /app/bot.mjs & node /app/admin-bot.mjs & exec nginx -g 'daemon off;'"

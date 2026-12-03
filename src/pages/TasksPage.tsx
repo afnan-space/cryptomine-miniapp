@@ -120,7 +120,7 @@ export default function TasksPage({
 }: {
   boxesAvailable: number;
   openedBoxes: Record<string, number>;
-  onOpenBox: (boxId: string, rewardUsd: number) => void;
+  onOpenBox: (boxId: string) => Promise<number | void> | void;
   onResetBoxes: () => void;
   onGoToRefer: () => void;
   onNotify?: (msg: string) => void;
@@ -171,35 +171,37 @@ export default function TasksPage({
     setIsOpening(true);
     triggerPhoneVibration([40, 35, 65], "impact");
 
-    const openTimer = window.setTimeout(() => {
-      // Award 0.05 – 0.10 USDT
-      const cents = 5 + Math.floor(Math.random() * 6);
-      const reward = cents / 100;
+    const openTimer = window.setTimeout(async () => {
+      try {
+        await onOpenBox("main-box");
 
-      const kinds: VectorSpark["kind"][] = ["star", "diamond", "ribbon", "orb"];
-      const burst: VectorSpark[] = Array.from({ length: 18 }, (_, i) => {
-        const angle = (i / 18) * Math.PI * 2 + (Math.random() * 0.25 - 0.12);
-        const distance = 74 + Math.random() * 58;
-        return {
-          id: Date.now() + i,
-          kind: kinds[i % kinds.length],
-          color: SPARK_COLORS[i % SPARK_COLORS.length],
-          size: 11 + Math.floor(Math.random() * 9),
-          dx: `${Math.cos(angle) * distance}px`,
-          dy: `${Math.sin(angle) * distance - 24}px`,
-          rotate: Math.floor(Math.random() * 360),
-        };
-      });
+        const kinds: VectorSpark["kind"][] = ["star", "diamond", "ribbon", "orb"];
+        const burst: VectorSpark[] = Array.from({ length: 18 }, (_, i) => {
+          const angle = (i / 18) * Math.PI * 2 + (Math.random() * 0.25 - 0.12);
+          const distance = 74 + Math.random() * 58;
+          return {
+            id: Date.now() + i,
+            kind: kinds[i % kinds.length],
+            color: SPARK_COLORS[i % SPARK_COLORS.length],
+            size: 11 + Math.floor(Math.random() * 9),
+            dx: `${Math.cos(angle) * distance}px`,
+            dy: `${Math.sin(angle) * distance - 24}px`,
+            rotate: Math.floor(Math.random() * 360),
+          };
+        });
 
-      setIsOpening(false);
-      setSparks(burst);
-      onOpenBox("main-box", reward);
-      triggerPhoneVibration([65, 45, 110], "success");
+        setSparks(burst);
+        triggerPhoneVibration([65, 45, 110], "success");
 
-      const clearTimer = window.setTimeout(() => {
-        setSparks([]);
-      }, 1100);
-      timersRef.current.push(clearTimer);
+        const clearTimer = window.setTimeout(() => {
+          setSparks([]);
+        }, 1100);
+        timersRef.current.push(clearTimer);
+      } catch (err: unknown) {
+        onNotify?.(err instanceof Error ? err.message : "Failed to open Gift Box");
+      } finally {
+        setIsOpening(false);
+      }
     }, 680);
 
     timersRef.current.push(openTimer);

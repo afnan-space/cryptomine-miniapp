@@ -15,16 +15,19 @@ export default function BalanceCard({
   miningStarted = false,
   balanceUsdt = 0,
   dailyYieldUsd = 0.01,
+  coins = 0,
 }: {
   onMine: () => void;
   onStartMining?: () => void;
   miningStarted?: boolean;
   balanceUsdt?: number;
   dailyYieldUsd?: number;
+  coins?: number;
 }) {
   const { tr } = useLang();
   const formattedBalance = formatUsdt(balanceUsdt, 5);
   const displayDaily = miningStarted ? dailyYieldUsd : 0;
+  const previewStartDaily = 0.01 + coins * 0.0002;
 
   return (
     <section className="relative z-20 mx-3 mt-1">
@@ -68,8 +71,8 @@ export default function BalanceCard({
 
         <p className="mt-1.5 text-center text-[11px] font-semibold text-emerald-400/90 tabular-nums">
           {miningStarted
-            ? `${tr("Mining", "Майнинг")} +${formatUsdt(displayDaily, 2)} USDT/${tr("day", "день")}`
-            : tr("Mining +0.01$ / Day • Free 20-Day Plan", "Майнинг +0.01$ / день • План на 20 дней")}
+            ? `${tr("Mining", "Майнинг")} +${formatUsdt(displayDaily, 3)} USDT/${tr("day", "день")}`
+            : `${tr("Mining", "Майнинг")} +${formatUsdt(previewStartDaily, 3)}$ / ${tr("Day • Free 20-Day Plan", "день • План на 20 дней")}`}
         </p>
 
         {miningStarted ? (
@@ -83,8 +86,7 @@ export default function BalanceCard({
             className="btn-gold mt-2.5"
             onClick={() => onStartMining?.()}
           >
-            <IconPickaxe className="h-5 w-5" strokeWidth={2.2} />
-            {tr("Start 1$ For 20 Day", "Start 1$ For 20 Day")}
+            Start Mining
           </button>
         )}
       </div>

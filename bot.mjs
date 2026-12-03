@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { initDb, syncUser } from "./db.mjs";
 
-const BOT_TOKEN =
-  process.env.TELEGRAM_BOT_TOKEN ||
-  "9173650022:AAG3_ywLvTkzjVxP0xis2QFh-ALQUI8Kw8s";
+const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+if (!BOT_TOKEN) {
+  throw new Error("TELEGRAM_BOT_TOKEN environment variable is required");
+}
 const WEBAPP_URL =
   process.env.WEBAPP_URL ||
   "https://dqqklwecvbvbg0wtnodo7sv5.179.197.255.88.sslip.io";

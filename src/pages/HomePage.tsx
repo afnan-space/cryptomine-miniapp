@@ -193,24 +193,35 @@ export default function HomePage() {
     }
   }, []);
 
-  // Sync user with Neon DB on mount
+  // Sync user with Neon DB on mount, on tab visibility, and every 20s so referral coin boosts appear live
   useEffect(() => {
     let cancelled = false;
-    syncUserState({
-      telegramId: user.telegramId,
-      username: user.username,
-      firstName: user.firstName,
-      photoUrl: user.avatarUrl.startsWith("http") ? user.avatarUrl : null,
-      startParam: user.startParam,
-    })
-      .then((state) => {
-        if (!cancelled) applyHydratedState(state);
+    const runSync = () => {
+      syncUserState({
+        telegramId: user.telegramId,
+        username: user.username,
+        firstName: user.firstName,
+        photoUrl: user.avatarUrl.startsWith("http") ? user.avatarUrl : null,
+        startParam: user.startParam,
       })
-      .catch((err) => {
-        console.warn("Neon DB sync fallback:", err);
-      });
+        .then((state) => {
+          if (!cancelled) applyHydratedState(state);
+        })
+        .catch((err) => {
+          console.warn("Neon DB sync fallback:", err);
+        });
+    };
+
+    runSync();
+    const onVis = () => {
+      if (document.visibilityState === "visible") runSync();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    const interval = window.setInterval(runSync, 20000);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      window.clearInterval(interval);
     };
   }, [user.telegramId, user.username, user.firstName, user.avatarUrl, user.startParam, applyHydratedState]);
 
@@ -222,7 +233,8 @@ export default function HomePage() {
 
   const unreadNotifCount = notifications.filter((n) => n.unread).length;
 
-  // Total daily yield (USD/day) & per-second rate: 0.01$/day starter plan for 20 days + owned miners
+  // Total daily yield (USD/day) & per-second rate:
+  // 0.01$/day starter plan (20 days) + 0.02% of coins (10 coins = +0.002$/day) + owned miners
   const starterActive =
     miningStarted && (!starterExpiresAt || Date.now() < new Date(starterExpiresAt).getTime());
   const paidMinersDaily = Object.entries(ownedLevels).reduce((total, [id, lvl]) => {
@@ -230,7 +242,9 @@ export default function HomePage() {
     const machine = MINERS.find((m) => m.id === id);
     return total + (machine ? machine.dailyYield * lvl : 0);
   }, 0);
-  const dailyYieldUsd = Math.round(((starterActive ? 0.01 : 0) + paidMinersDaily) * 100000) / 100000;
+  const coinBonusDaily = miningStarted || paidMinersDaily > 0 ? coins * 0.0002 : 0;
+  const dailyYieldUsd =
+    Math.round(((starterActive ? 0.01 : 0) + coinBonusDaily + paidMinersDaily) * 100000) / 100000;
   const miningPerSecond = dailyYieldUsd > 0 ? dailyYieldUsd / 86400 : 0;
 
   // Tick live mining counter smoothly only after mining is started
@@ -254,34 +268,33 @@ export default function HomePage() {
   }, [show, tr, user.telegramId, applyHydratedState]);
 
   const handleBuyMachine = useCallback(
-    (id: string) => {
-      const machine = MINERS.find((m) => m.id === id);
-      if (machine) {
-        setDepositBalanceUsdt((prev) => Math.max(0, Math.round((prev - machine.priceNum) * 100) / 100));
+    async (id: string) => {
+      try {
+        const { state } = await buyMinerApi(user.telegramId, id);
+        applyHydratedState(state);
+      } catch (err: unknown) {
+        show(err instanceof Error ? err.message : "Purchase failed");
       }
-      setMiningStarted(true);
-      setOwnedLevels((prev) => ({ ...prev, [id]: 1 }));
-      buyMinerApi(user.telegramId, id)
-        .then(({ state }) => applyHydratedState(state))
-        .catch(() => {});
     },
-    [user.telegramId, applyHydratedState],
+    [user.telegramId, applyHydratedState, show],
   );
 
   const handleOpenDeposit = useCallback(() => {
     setActiveTab("wallet");
   }, []);
 
-  // Home Mine Now: silently transfer mined USDT into Wallet balance & persist to Neon DB
-  const handleMine = useCallback(() => {
+  // Home Mine Now: collect authoritative server-accrued mined USDT into Wallet balance
+  const handleMine = useCallback(async () => {
     if (minedUsdt <= 0) return;
-    const collected = Math.round(minedUsdt * 100000) / 100000;
-    setWalletBalanceUsdt((prev) => Math.round((prev + collected) * 100000) / 100000);
-    setMinedUsdt(0);
-    show(`+${collected.toFixed(5)} USDT ${tr("sent to Wallet!", "отправлено в кошелёк!")}`);
-    collectMiningApi(user.telegramId, collected)
-      .then(({ state }) => applyHydratedState(state))
-      .catch(() => {});
+    try {
+      const { collected, state } = await collectMiningApi(user.telegramId);
+      applyHydratedState(state);
+      if (collected > 0) {
+        show(`+${collected.toFixed(5)} USDT ${tr("sent to Wallet!", "отправлено в кошелёк!")}`);
+      }
+    } catch (err: unknown) {
+      show(err instanceof Error ? err.message : "Collect failed");
+    }
   }, [minedUsdt, show, tr, user.telegramId, applyHydratedState]);
 
   const handleQuickAction = useCallback(
@@ -330,14 +343,11 @@ export default function HomePage() {
   }, []);
 
   const handleOpenBox = useCallback(
-    (boxId: string, rewardUsd: number) => {
-      setWalletBalanceUsdt((prev) => Math.round((prev + rewardUsd) * 100000) / 100000);
-      setGiftBoxesAvailable((prev) => Math.max(0, prev - 1));
-      setOpenedBoxes((prev) => ({ ...prev, [boxId]: rewardUsd }));
+    async (boxId: string): Promise<number> => {
+      const { rewardUsd, state } = await openBoxApi(user.telegramId, boxId);
+      applyHydratedState(state);
       show(`+${rewardUsd.toFixed(2)} USDT added to Wallet!`);
-      openBoxApi(user.telegramId, boxId, rewardUsd)
-        .then(({ state }) => applyHydratedState(state))
-        .catch(() => {});
+      return rewardUsd;
     },
     [show, user.telegramId, applyHydratedState],
   );
@@ -393,6 +403,7 @@ export default function HomePage() {
               miningStarted={miningStarted}
               balanceUsdt={minedUsdt}
               dailyYieldUsd={dailyYieldUsd}
+              coins={coins}
             />
             <QuickActions onAction={handleQuickAction} />
             <UpgradeBanner onClick={handleUpgrade} />

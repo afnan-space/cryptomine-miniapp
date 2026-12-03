@@ -1,6 +1,12 @@
+import { randomInt } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Pool } from "pg";
+import {
+  executeHotWalletPayout,
+  getConnectedHotWalletAddress,
+  getHotWalletBalancesRpc,
+} from "./hot-wallet.mjs";
 
 function loadEnvFile() {
   const envPath = resolve(process.cwd(), ".env");
@@ -71,6 +77,8 @@ export const STARTER_PLAN = {
   dailyYieldUsd: 0.01,
   durationDays: 20,
 };
+
+export const COIN_DAILY_RATE = 0.0002; // 0.02% per day (1 Coin = $1 -> 10 Coins = $0.002/day)
 
 let initPromise = null;
 
@@ -160,14 +168,22 @@ export async function initDb() {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
 
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value JSONB NOT NULL DEFAULT '{}'::jsonb,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
         CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(telegram_id, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_tx_ref_unique ON transactions(tx_ref) WHERE tx_ref IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_deposit_sessions_user ON deposit_sessions(telegram_id, coin_id, expires_at DESC);
         CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(telegram_id, created_at DESC);
 
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_started_at TIMESTAMPTZ;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_expires_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ALTER COLUMN mined_usdt SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN mining_rate_per_sec SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN owned_miners SET DEFAULT '{}'::jsonb;
@@ -177,13 +193,17 @@ export async function initDb() {
   return initPromise;
 }
 
-function computeDailyYieldUsd(ownedMiners, miningStarted = false, miningExpiresAt = null) {
+function computeDailyYieldUsd(ownedMiners, miningStarted = false, miningExpiresAt = null, coins = 0) {
   let daily = 0;
+  const hasPaid = Object.values(ownedMiners || {}).some((v) => Number(v) > 0);
   const starterActive =
     Boolean(miningStarted) &&
     (!miningExpiresAt || Date.now() < new Date(miningExpiresAt).getTime());
   if (starterActive) {
     daily += STARTER_PLAN.dailyYieldUsd;
+  }
+  if (Boolean(miningStarted) || hasPaid) {
+    daily += (Number(coins) || 0) * COIN_DAILY_RATE;
   }
   if (ownedMiners && typeof ownedMiners === "object") {
     for (const [id, lvl] of Object.entries(ownedMiners)) {
@@ -198,8 +218,8 @@ function computeDailyYieldUsd(ownedMiners, miningStarted = false, miningExpiresA
   return Math.round(daily * 100000) / 100000;
 }
 
-function computeMiningRate(ownedMiners, miningStarted = false, miningExpiresAt = null) {
-  const daily = computeDailyYieldUsd(ownedMiners, miningStarted, miningExpiresAt);
+function computeMiningRate(ownedMiners, miningStarted = false, miningExpiresAt = null, coins = 0) {
+  const daily = computeDailyYieldUsd(ownedMiners, miningStarted, miningExpiresAt, coins);
   return daily > 0 ? daily / 86400 : 0;
 }
 
@@ -223,13 +243,14 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
   if (!cleanCode) return;
 
   const refRes = await client.query(
-    `SELECT telegram_id, username
+    `SELECT *
      FROM users
      WHERE telegram_id = $1
         OR refer_code = $1
         OR refer_code = $2
         OR LOWER(username) = LOWER($3)
-     LIMIT 1`,
+     LIMIT 1
+     FOR UPDATE`,
     [cleanCode, `ref_${cleanCode}`, cleanCode.replace(/^@+/, "")],
   );
 
@@ -263,14 +284,40 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
     [referrer.telegram_id, userRow.telegram_id],
   );
 
+  // Accrue referrer's mined USDT up to now before applying the new coin-boosted rate
+  const refHasPaid = Object.values(referrer.owned_miners || {}).some((v) => Number(v) > 0);
+  const refActive = Boolean(referrer.mining_started) || refHasPaid;
+  const oldRate = computeMiningRate(
+    referrer.owned_miners,
+    referrer.mining_started,
+    referrer.mining_expires_at,
+    referrer.coins,
+  );
+  let accrued = roundMined(referrer.mined_usdt);
+  if (refActive && oldRate > 0) {
+    const lastMs = new Date(referrer.last_mined_at).getTime();
+    const elapsed = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMs) / 1000));
+    accrued = roundMined(Number(referrer.mined_usdt) + elapsed * oldRate);
+  }
+  const newCoins = (Number(referrer.coins) || 0) + REFERRAL_REWARDS.coinsPerInvite;
+  const newRate = computeMiningRate(
+    referrer.owned_miners,
+    referrer.mining_started,
+    referrer.mining_expires_at,
+    newCoins,
+  );
+
   await client.query(
     `UPDATE users
      SET total_refer = total_refer + 1,
          gift_boxes_available = gift_boxes_available + $1,
-         coins = coins + $2,
+         coins = $2,
+         mined_usdt = $3,
+         mining_rate_per_sec = $4,
+         last_mined_at = NOW(),
          updated_at = NOW()
-     WHERE telegram_id = $3`,
-    [REFERRAL_REWARDS.spinsPerInvite, REFERRAL_REWARDS.coinsPerInvite, referrer.telegram_id],
+     WHERE telegram_id = $5`,
+    [REFERRAL_REWARDS.spinsPerInvite, newCoins, accrued, newRate, referrer.telegram_id],
   );
 
   const friendDisplay = userRow.username
@@ -349,8 +396,8 @@ export async function syncUser({
           `INSERT INTO notifications (telegram_id, category, title_en, title_ru, body_en, body_ru)
            VALUES
              ($1, 'system', 'Start Your 20-Day Mining Plan', 'Запустите майнинг на 20 дней',
-              'Tap "Start 1$ For 20 Day" on Home to begin earning 0.01$ USDT per day.',
-              'Нажмите «Start 1$ For 20 Day» на главной, чтобы получать 0.01$ USDT в день.')`,
+              'Tap "Start Mining" on Home to begin earning 0.01$ USDT per day.',
+              'Нажмите «Start Mining» на главной, чтобы получать 0.01$ USDT в день.')`,
           [uid],
         );
       } else {
@@ -365,7 +412,12 @@ export async function syncUser({
       const row = existing.rows[0];
       const hasPaidMiners = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
       const isMiningActive = Boolean(row.mining_started) || hasPaidMiners;
-      const rate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at);
+      const rate = computeMiningRate(
+        row.owned_miners,
+        row.mining_started,
+        row.mining_expires_at,
+        row.coins,
+      );
       let accrued = roundMined(row.mined_usdt);
       if (isMiningActive && rate > 0) {
         const lastMinedMs = new Date(row.last_mined_at).getTime();
@@ -447,6 +499,7 @@ export async function getHydratedUserState(telegramId) {
     u.owned_miners || {},
     u.mining_started,
     u.mining_expires_at,
+    u.coins,
   );
 
   return {
@@ -520,22 +573,34 @@ export async function startStarterMining(telegramId) {
     const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
+    if (row.is_banned) throw new Error("Account is suspended. Contact support.");
 
     const expiresAt = row.mining_expires_at
       ? new Date(row.mining_expires_at)
       : new Date(Date.now() + STARTER_PLAN.durationDays * 86400 * 1000);
-    const rate = computeMiningRate(row.owned_miners, true, expiresAt);
+    const rate = computeMiningRate(row.owned_miners, true, expiresAt, row.coins);
+
+    const hasPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+    const wasActive = Boolean(row.mining_started) || hasPaid;
+    const oldRate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at, row.coins);
+    let accrued = roundMined(row.mined_usdt);
+    if (wasActive && oldRate > 0) {
+      const lastMs = new Date(row.last_mined_at).getTime();
+      const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMs) / 1000));
+      accrued = roundMined(accrued + elapsedSec * oldRate);
+    }
 
     await client.query(
       `UPDATE users
        SET mining_started = TRUE,
            mining_started_at = COALESCE(mining_started_at, NOW()),
            mining_expires_at = COALESCE(mining_expires_at, NOW() + INTERVAL '20 days'),
-           mining_rate_per_sec = $1,
+           mined_usdt = $1,
+           mining_rate_per_sec = $2,
            last_mined_at = NOW(),
            updated_at = NOW()
-       WHERE telegram_id = $2`,
-      [rate, uid],
+       WHERE telegram_id = $3`,
+      [accrued, rate, uid],
     );
 
     await client.query("COMMIT");
@@ -548,7 +613,7 @@ export async function startStarterMining(telegramId) {
   }
 }
 
-export async function collectMining(telegramId, clientMinedUsdt = null) {
+export async function collectMining(telegramId) {
   await initDb();
   const uid = String(telegramId).trim();
   const client = await pool.connect();
@@ -557,16 +622,19 @@ export async function collectMining(telegramId, clientMinedUsdt = null) {
     const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
+    if (row.is_banned) throw new Error("Account is suspended. Contact support.");
 
+    const hasPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+    const isActive = Boolean(row.mining_started) || hasPaid;
     const lastMinedMs = new Date(row.last_mined_at).getTime();
     const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMinedMs) / 1000));
-    const rate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at);
-    const serverAccrued = roundMined(Number(row.mined_usdt) + elapsedSec * rate);
-    // Allow minor client tick tolerance up to +0.05 USDT
-    const collected =
-      typeof clientMinedUsdt === "number" && clientMinedUsdt > serverAccrued && clientMinedUsdt - serverAccrued < 0.05
-        ? roundMined(clientMinedUsdt)
-        : serverAccrued;
+    const rate = computeMiningRate(
+      row.owned_miners,
+      row.mining_started,
+      row.mining_expires_at,
+      row.coins,
+    );
+    const collected = isActive ? roundMined(Number(row.mined_usdt) + elapsedSec * rate) : roundMined(row.mined_usdt);
 
     if (collected <= 0) {
       await client.query("COMMIT");
@@ -612,25 +680,43 @@ export async function buyMiner(telegramId, machineId) {
     const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
+    if (row.is_banned) throw new Error("Account is suspended. Contact support.");
+
+    if ((Number(row.owned_miners?.[machineId]) || 0) > 0) {
+      throw new Error(`${machine.name} is already owned`);
+    }
 
     const depositBal = roundUsdt(row.deposit_balance_usdt);
     if (depositBal < machine.priceNum) {
       throw new Error("Insufficient deposit balance");
     }
 
+    // Accrue existing mining at OLD rate up to NOW() before boosting rate
+    const hadPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+    const wasActive = Boolean(row.mining_started) || hadPaid;
+    const oldRate = computeMiningRate(row.owned_miners, row.mining_started, row.mining_expires_at, row.coins);
+    let accrued = roundMined(row.mined_usdt);
+    if (wasActive && oldRate > 0) {
+      const lastMs = new Date(row.last_mined_at).getTime();
+      const elapsedSec = Math.max(0, Math.min(86400 * 7, (Date.now() - lastMs) / 1000));
+      accrued = roundMined(accrued + elapsedSec * oldRate);
+    }
+
     const owned = { ...(row.owned_miners || {}), [machineId]: 1 };
-    const newRate = computeMiningRate(owned, row.mining_started, row.mining_expires_at);
+    const newRate = computeMiningRate(owned, true, row.mining_expires_at, row.coins);
     const newDepositBal = roundUsdt(depositBal - machine.priceNum);
 
     await client.query(
       `UPDATE users
        SET deposit_balance_usdt = $1,
            owned_miners = $2::jsonb,
-           mining_rate_per_sec = $3,
+           mined_usdt = $3,
+           mining_rate_per_sec = $4,
            mining_started = TRUE,
+           last_mined_at = NOW(),
            updated_at = NOW()
-       WHERE telegram_id = $4`,
-      [newDepositBal, JSON.stringify(owned), newRate, uid],
+       WHERE telegram_id = $5`,
+      [newDepositBal, JSON.stringify(owned), accrued, newRate, uid],
     );
 
     await client.query(
@@ -649,10 +735,14 @@ export async function buyMiner(telegramId, machineId) {
   }
 }
 
-export async function openGiftBox(telegramId, boxId, rewardUsd) {
+export async function openGiftBox(telegramId, boxId) {
   await initDb();
   const uid = String(telegramId).trim();
-  const reward = roundUsdt(Math.min(1, Math.max(0.01, Number(rewardUsd) || 0.02)));
+  const safeBoxId = String(boxId || "main-box").trim().slice(0, 64);
+  if (!safeBoxId) throw new Error("Invalid box ID");
+
+  // Authoritative server-side RNG: 0.05 to 0.10 USDT
+  const reward = randomInt(5, 11) / 100;
 
   const client = await pool.connect();
   try {
@@ -660,12 +750,16 @@ export async function openGiftBox(telegramId, boxId, rewardUsd) {
     const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
+    if (row.is_banned) throw new Error("Account is suspended. Contact support.");
 
     if ((Number(row.gift_boxes_available) || 0) <= 0) {
       throw new Error("No Mystery Gift Boxes remaining");
     }
+    if (row.opened_boxes && row.opened_boxes[safeBoxId] !== undefined) {
+      throw new Error("Gift Box already opened — reset to open another");
+    }
 
-    const opened = { ...(row.opened_boxes || {}), [boxId]: reward };
+    const opened = { ...(row.opened_boxes || {}), [safeBoxId]: reward };
     const newBalance = roundUsdt(Number(row.total_balance_usdt) + reward);
     const newBoxes = Math.max(0, (Number(row.gift_boxes_available) || 0) - 1);
 
@@ -686,7 +780,7 @@ export async function openGiftBox(telegramId, boxId, rewardUsd) {
     );
 
     await client.query("COMMIT");
-    return await getHydratedUserState(uid);
+    return { rewardUsd: reward, state: await getHydratedUserState(uid) };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -716,7 +810,9 @@ export async function creditDeposit({
   await initDb();
   const uid = String(telegramId).trim();
   const amount = roundUsdt(amountUsdt);
-  if (amount <= 0) throw new Error("Invalid deposit amount");
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) {
+    throw new Error("Invalid deposit amount");
+  }
 
   const client = await pool.connect();
   try {
@@ -724,6 +820,31 @@ export async function creditDeposit({
     const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
+    if (row.is_banned) throw new Error("Account is suspended. Contact support.");
+
+    if (txRef) {
+      const existingTx = await client.query(
+        `SELECT id FROM transactions WHERE tx_ref = $1 LIMIT 1`,
+        [String(txRef)],
+      );
+      if (existingTx.rows.length > 0) {
+        await client.query("COMMIT");
+        return await getHydratedUserState(uid);
+      }
+    }
+
+    if (depositAddress) {
+      const sessionLock = await client.query(
+        `SELECT id, status FROM deposit_sessions
+         WHERE telegram_id = $1 AND deposit_address = $2
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+        [uid, depositAddress],
+      );
+      if (sessionLock.rows[0]?.status === "success") {
+        await client.query("COMMIT");
+        return await getHydratedUserState(uid);
+      }
+    }
 
     const newDepositBal = roundUsdt(Number(row.deposit_balance_usdt) + amount);
     await client.query(
@@ -798,17 +919,90 @@ export async function creditDeposit({
   }
 }
 
+const SERVER_MIN_WITHDRAW = {
+  USDT: 0.1,
+  TON: 3,
+  BNB: 3,
+};
+
+export async function verifyAndCreditRelayDeposit({
+  telegramId,
+  depositAddress,
+  coinSymbol = "USDT",
+  network = "BEP20",
+}) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const addr = String(depositAddress || "").trim();
+  if (!addr) throw new Error("Deposit address is required for verification");
+
+  const sessRes = await pool.query(
+    `SELECT * FROM deposit_sessions
+     WHERE telegram_id = $1 AND deposit_address = $2
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [uid, addr],
+  );
+  if (sessRes.rows.length === 0) {
+    throw new Error("No active deposit session found for this address");
+  }
+  const sess = sessRes.rows[0];
+  if (sess.status === "success") {
+    return await getHydratedUserState(uid);
+  }
+  if (!sess.check_endpoint) {
+    throw new Error("Missing Relay verification endpoint for deposit session");
+  }
+
+  const relayApiKey = process.env.RELAY_API_KEY;
+  if (!relayApiKey) throw new Error("RELAY_API_KEY is not configured");
+
+  const statusUrl = sess.check_endpoint.startsWith("http")
+    ? sess.check_endpoint
+    : `https://api.relay.link${sess.check_endpoint}`;
+  const relayResp = await fetch(statusUrl, {
+    method: "GET",
+    headers: { "x-api-key": relayApiKey },
+  });
+  if (!relayResp.ok) {
+    throw new Error("Unable to verify deposit status with Relay");
+  }
+  const relayData = await relayResp.json();
+  if (relayData?.status !== "success") {
+    throw new Error(`Deposit not confirmed yet (status: ${relayData?.status || "waiting"})`);
+  }
+
+  const rawUsd = parseFloat(
+    relayData?.details?.currencyOut?.amountUsd ?? relayData?.outTxs?.[0]?.amountUsd ?? "",
+  );
+  const verifiedUsd =
+    Number.isFinite(rawUsd) && rawUsd > 0 ? roundUsdt(rawUsd) : roundUsdt(sess.quoted_amount_usd);
+
+  return await creditDeposit({
+    telegramId: uid,
+    amountUsdt: verifiedUsd,
+    coinSymbol,
+    network,
+    depositAddress: addr,
+    txRef: sess.request_id || addr,
+  });
+}
+
 export async function submitWithdraw({
   telegramId,
   coinSymbol,
   network,
   address,
-  minWithdraw = 0.1,
 }) {
   await initDb();
   const uid = String(telegramId).trim();
+  const sym = String(coinSymbol || "").trim().toUpperCase();
+  const serverMin = SERVER_MIN_WITHDRAW[sym];
+  if (!serverMin) throw new Error(`Unsupported withdrawal currency: ${sym || "unknown"}`);
   const dest = String(address || "").trim();
-  if (!dest) throw new Error("Destination address is required");
+  if (dest.length < 10 || dest.length > 160) {
+    throw new Error("Invalid destination address");
+  }
 
   const client = await pool.connect();
   try {
@@ -816,11 +1010,19 @@ export async function submitWithdraw({
     const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
     if (res.rows.length === 0) throw new Error("User not found");
     const row = res.rows[0];
+    if (row.is_banned) {
+      throw new Error("Account is suspended. Contact support.");
+    }
 
     const available = roundUsdt(row.total_balance_usdt);
-    if (available < minWithdraw) {
-      throw new Error(`Minimum withdrawal for ${coinSymbol} is ${minWithdraw}$`);
+    if (available < serverMin) {
+      throw new Error(`Minimum withdrawal for ${sym} is ${serverMin}$`);
     }
+
+    const settingRes = await client.query(
+      `SELECT value FROM app_settings WHERE key = 'auto_payment_enabled'`,
+    );
+    const autoPay = Boolean(settingRes.rows[0]?.value?.enabled);
 
     const newWithdrawn = roundUsdt(Number(row.total_withdrawn_usdt) + available);
     await client.query(
@@ -832,14 +1034,86 @@ export async function submitWithdraw({
       [newWithdrawn, uid],
     );
 
-    await client.query(
+    const txInsert = await client.query(
       `INSERT INTO transactions (telegram_id, type, title, amount_usdt, coin_symbol, network, address, status)
-       VALUES ($1, 'withdraw', $2, $3, $4, $5, $6, 'Pending')`,
+       VALUES ($1, 'withdraw', $2, $3, $4, $5, $6, 'Pending')
+       RETURNING id, created_at`,
       [uid, `${coinSymbol} (${network}) Withdraw`, available, coinSymbol, network, dest],
+    );
+    const txRow = txInsert.rows[0];
+
+    const statsRes = await client.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE type = 'withdraw')::int AS withdraw_count,
+         COUNT(*) FILTER (WHERE type = 'deposit' AND status = 'Completed')::int AS deposit_count,
+         COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed'), 0) AS total_deposited
+       FROM transactions
+       WHERE telegram_id = $1`,
+      [uid],
+    );
+    const st = statsRes.rows[0];
+    const dailyYieldUsd = computeDailyYieldUsd(
+      row.owned_miners || {},
+      row.mining_started,
+      row.mining_expires_at,
+      row.coins,
     );
 
     await client.query("COMMIT");
-    return { amount: available, state: await getHydratedUserState(uid) };
+
+    let finalStatus = "Pending";
+    let txHash = null;
+    let bscScanUrl = null;
+    let paidAmount = null;
+    let paidCoin = null;
+    let autoPayFallbackReason = null;
+
+    if (autoPay) {
+      try {
+        const paidTx = await approveWithdrawalTx(txRow.id, { autoPay: true });
+        finalStatus = "Completed";
+        txHash = paidTx.tx_ref || null;
+        bscScanUrl = paidTx.bscScanUrl || (txHash ? `https://bscscan.com/tx/${txHash}` : null);
+        paidAmount = paidTx.paidAmount ?? available;
+        paidCoin = paidTx.paidCoin ?? coinSymbol;
+      } catch (autoErr) {
+        finalStatus = "Pending";
+        autoPayFallbackReason = autoErr instanceof Error ? autoErr.message : String(autoErr);
+      }
+    }
+
+    return {
+      amount: available,
+      status: finalStatus,
+      notificationPayload: {
+        txId: txRow.id,
+        createdAt: txRow.created_at,
+        status: finalStatus,
+        autoPay: autoPay && finalStatus === "Completed",
+        autoPayFallbackReason,
+        txHash,
+        bscScanUrl,
+        paidAmount,
+        paidCoin,
+        amountUsdt: available,
+        coinSymbol,
+        network,
+        address: dest,
+        telegramId: row.telegram_id,
+        firstName: row.first_name || row.username || `User ${row.telegram_id}`,
+        username: row.username || null,
+        isBanned: Boolean(row.is_banned),
+        remainingBalanceUsdt: 0,
+        dailyYieldUsd,
+        totalWithdrawnUsdt: newWithdrawn,
+        withdrawCount: Number(st.withdraw_count) || 1,
+        totalDepositedUsdt: roundUsdt(Math.max(Number(st.total_deposited) || 0, Number(row.deposit_balance_usdt) || 0)),
+        depositCount: Number(st.deposit_count) || 0,
+        coins: Number(row.coins) || 0,
+        totalRefer: Number(row.total_refer) || 0,
+      },
+      state: await getHydratedUserState(uid),
+    };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -910,4 +1184,664 @@ export async function markNotificationsRead(telegramId, notificationId = null) {
     );
   }
   return await getHydratedUserState(uid);
+}
+
+/* ==================== ADMIN PANEL QUERIES & ACTIONS ==================== */
+
+export async function getAutoPaymentEnabled() {
+  await initDb();
+  const res = await pool.query(`SELECT value FROM app_settings WHERE key = 'auto_payment_enabled'`);
+  return Boolean(res.rows[0]?.value?.enabled);
+}
+
+export async function toggleAutoPaymentEnabled() {
+  await initDb();
+  const current = await getAutoPaymentEnabled();
+  const next = !current;
+  await pool.query(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES ('auto_payment_enabled', $1::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE
+     SET value = $1::jsonb, updated_at = NOW()`,
+    [JSON.stringify({ enabled: next })],
+  );
+  return next;
+}
+
+export async function getAdminDashboardStats() {
+  await initDb();
+  const [
+    userAgg,
+    txAgg,
+    sessionAgg,
+    autoPay,
+  ] = await Promise.all([
+    pool.query(`
+      SELECT
+        COUNT(*)::int AS total_users,
+        COALESCE(SUM(total_balance_usdt), 0) AS total_available_balance,
+        COALESCE(SUM(deposit_balance_usdt), 0) AS total_deposit_balance,
+        COALESCE(SUM(coins), 0)::bigint AS total_coins,
+        COALESCE(SUM(total_withdrawn_usdt), 0) AS total_withdrawn,
+        COALESCE(SUM(referral_bonus_usdt), 0) AS total_referral_bonus,
+        COUNT(*) FILTER (WHERE mining_started = TRUE)::int AS active_starters,
+        COUNT(*) FILTER (WHERE has_deposited = TRUE)::int AS vip_users,
+        COALESCE(SUM(total_refer), 0)::bigint AS total_refers
+      FROM users
+    `),
+    pool.query(`
+      SELECT
+        COUNT(*) FILTER (WHERE type = 'withdraw' AND status = 'Pending')::int AS pending_withdrawals,
+        COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'withdraw' AND status = 'Pending'), 0) AS pending_withdraw_usdt,
+        COUNT(*) FILTER (WHERE type = 'withdraw')::int AS total_withdrawals,
+        COUNT(*) FILTER (WHERE type = 'deposit' AND status = 'Completed')::int AS credited_deposits,
+        COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed'), 0) AS total_deposited_capital,
+        COUNT(*) FILTER (WHERE type = 'gift_box')::int AS total_boxes_played,
+        COUNT(*) FILTER (WHERE type = 'miner_buy')::int AS total_miners_bought,
+        COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed' AND created_at >= DATE_TRUNC('day', NOW())), 0) AS today_deposits,
+        COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'withdraw' AND created_at >= DATE_TRUNC('day', NOW())), 0) AS today_withdrawals
+      FROM transactions
+    `),
+    pool.query(`
+      SELECT
+        COUNT(*)::int AS total_deposit_sessions,
+        COUNT(*) FILTER (WHERE status IN ('waiting', 'pending') AND expires_at > NOW())::int AS active_deposit_sessions
+      FROM deposit_sessions
+    `),
+    getAutoPaymentEnabled(),
+  ]);
+
+  const u = userAgg.rows[0];
+  const t = txAgg.rows[0];
+  const s = sessionAgg.rows[0];
+
+  const totalDepositAttempts = Math.max(Number(t.credited_deposits) || 0, Number(s.total_deposit_sessions) || 0);
+  const totalDepositedCapital = Math.max(
+    Number(t.total_deposited_capital) || 0,
+    Number(u.total_deposit_balance) || 0,
+  );
+
+  return {
+    totalUsers: Number(u.total_users) || 0,
+    totalAvailableBalance: roundUsdt(u.total_available_balance),
+    totalDepositedCapital: roundUsdt(totalDepositedCapital),
+    totalCoins: Number(u.total_coins) || 0,
+    totalWithdrawn: roundUsdt(u.total_withdrawn),
+    totalReferralBonus: roundUsdt(u.total_referral_bonus),
+    activeStarters: Number(u.active_starters) || 0,
+    vipUsers: Number(u.vip_users) || 0,
+    totalRefers: Number(u.total_refers) || 0,
+    autoPaymentEnabled: autoPay,
+    pendingWithdrawalsCount: Number(t.pending_withdrawals) || 0,
+    pendingWithdrawUsdt: roundUsdt(t.pending_withdraw_usdt),
+    totalWithdrawals: Number(t.total_withdrawals) || 0,
+    creditedDeposits: Number(t.credited_deposits) || 0,
+    totalDepositAttempts,
+    totalBoxesPlayed: Number(t.total_boxes_played) || 0,
+    totalMinersBought: Number(t.total_miners_bought) || 0,
+    todayDeposits: roundUsdt(t.today_deposits),
+    todayWithdrawals: roundUsdt(t.today_withdrawals),
+    activeDepositSessions: Number(s.active_deposit_sessions) || 0,
+    dailyCoinLiability: roundUsdt((Number(u.total_coins) || 0) * COIN_DAILY_RATE),
+  };
+}
+
+export async function listPendingWithdrawals(limit = 5, offset = 0) {
+  await initDb();
+  const [rowsRes, countRes] = await Promise.all([
+    pool.query(
+      `SELECT t.id, t.telegram_id, t.amount_usdt, t.coin_symbol, t.network, t.address, t.created_at,
+              u.username, u.first_name
+       FROM transactions t
+       LEFT JOIN users u ON u.telegram_id = t.telegram_id
+       WHERE t.type = 'withdraw' AND t.status = 'Pending'
+       ORDER BY t.created_at ASC
+       LIMIT $1 OFFSET $2`,
+      [limit, offset],
+    ),
+    pool.query(
+      `SELECT COUNT(*)::int AS total FROM transactions WHERE type = 'withdraw' AND status = 'Pending'`,
+    ),
+  ]);
+  return { items: rowsRes.rows, total: Number(countRes.rows[0]?.total) || 0 };
+}
+
+export async function approveWithdrawalTx(txId, options = {}) {
+  await initDb();
+  const numericId = Number(txId);
+  const isAuto = Boolean(options?.autoPay);
+  let lockedTx = null;
+
+  // Step 1: Atomically claim transaction ('Pending' -> 'Processing') so concurrent clicks cannot double-pay
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(
+      `SELECT * FROM transactions WHERE id = $1 AND type = 'withdraw' FOR UPDATE`,
+      [numericId],
+    );
+    if (res.rows.length === 0) throw new Error("Withdrawal request not found");
+    const tx = res.rows[0];
+    if (tx.status !== "Pending" || tx.tx_ref) {
+      throw new Error(`Already ${tx.status}`);
+    }
+    await client.query(`UPDATE transactions SET status = 'Processing' WHERE id = $1`, [numericId]);
+    await client.query("COMMIT");
+    lockedTx = tx;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  // Step 2: Execute real BSC Hot Wallet on-chain transfer
+  let payout;
+  try {
+    payout = await executeHotWalletPayout({
+      coinSymbol: lockedTx.coin_symbol || "USDT",
+      network: lockedTx.network || "BEP20",
+      toAddress: lockedTx.address,
+      amountUsdt: lockedTx.amount_usdt,
+    });
+  } catch (err) {
+    // Revert back to Pending safely if hot wallet transfer failed
+    await pool.query(
+      `UPDATE transactions SET status = 'Pending' WHERE id = $1 AND status = 'Processing'`,
+      [numericId],
+    );
+    throw err;
+  }
+
+  // Step 3: Mark Completed with on-chain tx_hash and notify user
+  const finClient = await pool.connect();
+  try {
+    await finClient.query("BEGIN");
+    await finClient.query(
+      `UPDATE transactions SET status = 'Completed', tx_ref = $1 WHERE id = $2`,
+      [payout.txHash, numericId],
+    );
+    await finClient.query(
+      `INSERT INTO notifications (telegram_id, category, title_en, title_ru, body_en, body_ru)
+       VALUES ($1, 'system', 'Withdrawal Paid', 'Вывод выплачен', $2, $3)`,
+      [
+        lockedTx.telegram_id,
+        `Your withdrawal of ${Number(lockedTx.amount_usdt).toFixed(2)} USDT (${lockedTx.coin_symbol || "USDT"}) was paid. Tx: ${payout.txHash}`,
+        `Ваш вывод ${Number(lockedTx.amount_usdt).toFixed(2)} USDT (${lockedTx.coin_symbol || "USDT"}) выплачен. Tx: ${payout.txHash}`,
+      ],
+    );
+    await finClient.query("COMMIT");
+  } catch (err) {
+    await finClient.query("ROLLBACK");
+    throw err;
+  } finally {
+    finClient.release();
+  }
+
+  return {
+    ...lockedTx,
+    status: "Completed",
+    tx_ref: payout.txHash,
+    bscScanUrl: payout.bscScanUrl,
+    paidAmount: payout.paidAmount,
+    paidCoin: payout.coinSymbol,
+    autoPay: isAuto,
+  };
+}
+
+export async function rejectWithdrawalTx(txId) {
+  await initDb();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(
+      `SELECT * FROM transactions WHERE id = $1 AND type = 'withdraw' FOR UPDATE`,
+      [txId],
+    );
+    if (res.rows.length === 0) throw new Error("Withdrawal request not found");
+    const tx = res.rows[0];
+    if (tx.status !== "Pending") throw new Error(`Already ${tx.status}`);
+
+    const refundAmount = roundUsdt(tx.amount_usdt);
+    await client.query(`UPDATE transactions SET status = 'Rejected' WHERE id = $1`, [txId]);
+    await client.query(
+      `UPDATE users
+       SET total_balance_usdt = total_balance_usdt + $1,
+           total_withdrawn_usdt = GREATEST(0, total_withdrawn_usdt - $1),
+           updated_at = NOW()
+       WHERE telegram_id = $2`,
+      [refundAmount, tx.telegram_id],
+    );
+    await client.query(
+      `INSERT INTO notifications (telegram_id, category, title_en, title_ru, body_en, body_ru)
+       VALUES ($1, 'system', 'Withdrawal Refunded', 'Вывод отклонён и возвращён', $2, $3)`,
+      [
+        tx.telegram_id,
+        `Your withdrawal of ${refundAmount.toFixed(2)} USDT was declined and refunded to your balance.`,
+        `Ваш вывод ${refundAmount.toFixed(2)} USDT отклонён, средства возвращены на баланс.`,
+      ],
+    );
+    await client.query("COMMIT");
+    return tx;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function findUserForAdmin(query) {
+  await initDb();
+  const clean = String(query || "").trim().replace(/^@+/, "");
+  if (!clean) return null;
+  const userRes = await pool.query(
+    `SELECT * FROM users
+     WHERE telegram_id = $1
+        OR refer_code = $1
+        OR LOWER(username) = LOWER($1)
+     LIMIT 1`,
+    [clean],
+  );
+  if (userRes.rows.length === 0) return null;
+  const u = userRes.rows[0];
+  const [txRes, aggRes] = await Promise.all([
+    pool.query(
+      `SELECT id, type, title, amount_usdt, status, created_at
+       FROM transactions
+       WHERE telegram_id = $1
+       ORDER BY created_at DESC
+       LIMIT 5`,
+      [u.telegram_id],
+    ),
+    pool.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE type = 'withdraw')::int AS withdraw_count,
+         COUNT(*) FILTER (WHERE type = 'deposit' AND status = 'Completed')::int AS deposit_count,
+         COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed'), 0) AS total_deposited
+       FROM transactions
+       WHERE telegram_id = $1`,
+      [u.telegram_id],
+    ),
+  ]);
+  const agg = aggRes.rows[0];
+  const dailyYieldUsd = computeDailyYieldUsd(
+    u.owned_miners || {},
+    u.mining_started,
+    u.mining_expires_at,
+    u.coins,
+  );
+  return {
+    user: u,
+    dailyYieldUsd,
+    recentTxs: txRes.rows,
+    withdrawCount: Number(agg.withdraw_count) || 0,
+    depositCount: Number(agg.deposit_count) || 0,
+    totalDepositedUsdt: roundUsdt(Math.max(Number(agg.total_deposited) || 0, Number(u.deposit_balance_usdt) || 0)),
+  };
+}
+
+export async function adjustUserBalanceAdmin(telegramId, deltaUsdt) {
+  await initDb();
+  const delta = roundUsdt(deltaUsdt);
+  const res = await pool.query(
+    `UPDATE users
+     SET total_balance_usdt = GREATEST(0, total_balance_usdt + $1),
+         updated_at = NOW()
+     WHERE telegram_id = $2
+     RETURNING total_balance_usdt`,
+    [delta, String(telegramId)],
+  );
+  if (res.rows.length === 0) throw new Error("User not found");
+  await pool.query(
+    `INSERT INTO transactions (telegram_id, type, title, amount_usdt, status)
+     VALUES ($1, $2, $3, $4, 'Completed')`,
+    [
+      String(telegramId),
+      delta >= 0 ? "referral" : "withdraw",
+      delta >= 0 ? "Admin Bonus Credit" : "Admin Balance Adjustment",
+      Math.abs(delta),
+    ],
+  );
+  return roundUsdt(res.rows[0].total_balance_usdt);
+}
+
+export async function adjustUserCoinsAdmin(telegramId, deltaCoins) {
+  await initDb();
+  const delta = Math.trunc(Number(deltaCoins) || 0);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [
+      String(telegramId),
+    ]);
+    if (res.rows.length === 0) throw new Error("User not found");
+    const row = res.rows[0];
+    const nextCoins = Math.max(0, (Number(row.coins) || 0) + delta);
+    const newRate = computeMiningRate(
+      row.owned_miners,
+      row.mining_started,
+      row.mining_expires_at,
+      nextCoins,
+    );
+    await client.query(
+      `UPDATE users SET coins = $1, mining_rate_per_sec = $2, updated_at = NOW() WHERE telegram_id = $3`,
+      [nextCoins, newRate, String(telegramId)],
+    );
+    await client.query("COMMIT");
+    return nextCoins;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function grantUserGiftBoxAdmin(telegramId, count = 1) {
+  await initDb();
+  const res = await pool.query(
+    `UPDATE users
+     SET gift_boxes_available = GREATEST(0, gift_boxes_available + $1),
+         updated_at = NOW()
+     WHERE telegram_id = $2
+     RETURNING gift_boxes_available`,
+    [Math.trunc(Number(count) || 1), String(telegramId)],
+  );
+  if (res.rows.length === 0) throw new Error("User not found");
+  return Number(res.rows[0].gift_boxes_available);
+}
+
+export async function adjustUserDepositBalanceAdmin(telegramId, deltaUsdt) {
+  await initDb();
+  const delta = roundUsdt(deltaUsdt);
+  const res = await pool.query(
+    `UPDATE users
+     SET deposit_balance_usdt = GREATEST(0, deposit_balance_usdt + $1),
+         has_deposited = CASE WHEN GREATEST(0, deposit_balance_usdt + $1) > 0 THEN TRUE ELSE has_deposited END,
+         updated_at = NOW()
+     WHERE telegram_id = $2
+     RETURNING deposit_balance_usdt`,
+    [delta, String(telegramId)],
+  );
+  if (res.rows.length === 0) throw new Error("User not found");
+  if (delta !== 0) {
+    await pool.query(
+      `INSERT INTO transactions (telegram_id, type, title, amount_usdt, status)
+       VALUES ($1, 'deposit', $2, $3, 'Completed')`,
+      [
+        String(telegramId),
+        delta > 0 ? "Admin Deposit Credit" : "Admin Deposit Adjustment",
+        Math.abs(delta),
+      ],
+    );
+  }
+  return roundUsdt(res.rows[0].deposit_balance_usdt);
+}
+
+export async function toggleUserVipAdmin(telegramId) {
+  await initDb();
+  const res = await pool.query(
+    `UPDATE users
+     SET has_deposited = NOT has_deposited,
+         updated_at = NOW()
+     WHERE telegram_id = $1
+     RETURNING has_deposited`,
+    [String(telegramId)],
+  );
+  if (res.rows.length === 0) throw new Error("User not found");
+  return Boolean(res.rows[0].has_deposited);
+}
+
+export async function toggleUserMiningAdmin(telegramId) {
+  await initDb();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [
+      String(telegramId),
+    ]);
+    if (res.rows.length === 0) throw new Error("User not found");
+    const row = res.rows[0];
+    const nextStarted = !Boolean(row.mining_started);
+    let expiresAt = row.mining_expires_at;
+    if (nextStarted && (!expiresAt || new Date(expiresAt).getTime() <= Date.now())) {
+      expiresAt = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    }
+    const newRate = computeMiningRate(row.owned_miners, nextStarted, expiresAt, row.coins);
+    const dailyYieldUsd = computeDailyYieldUsd(row.owned_miners, nextStarted, expiresAt, row.coins);
+    await client.query(
+      `UPDATE users
+       SET mining_started = $1,
+           mining_expires_at = $2,
+           mining_rate_per_sec = $3,
+           last_mined_at = NOW(),
+           updated_at = NOW()
+       WHERE telegram_id = $4`,
+      [nextStarted, expiresAt, newRate, String(telegramId)],
+    );
+    await client.query("COMMIT");
+    return { miningStarted: nextStarted, dailyYieldUsd };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function listUsersAdmin(limit = 10, offset = 0, vipOnly = false) {
+  await initDb();
+  const where = vipOnly ? `WHERE deposit_balance_usdt > 0 OR has_deposited = TRUE` : "";
+  const orderBy = vipOnly
+    ? `ORDER BY deposit_balance_usdt DESC, has_deposited DESC, created_at DESC`
+    : `ORDER BY created_at DESC`;
+  const [rowsRes, countRes] = await Promise.all([
+    pool.query(
+      `SELECT telegram_id, username, first_name, total_balance_usdt, deposit_balance_usdt,
+              coins, total_refer, total_withdrawn_usdt, has_deposited, mining_started, is_banned, created_at
+       FROM users
+       ${where}
+       ${orderBy}
+       LIMIT $1 OFFSET $2`,
+      [limit, offset],
+    ),
+    pool.query(`SELECT COUNT(*)::int AS total FROM users ${where}`),
+  ]);
+  return { items: rowsRes.rows, total: Number(countRes.rows[0]?.total) || 0 };
+}
+
+export async function listWithdrawalsAdmin(limit = 10, offset = 0, status = "Completed") {
+  await initDb();
+  const params = status ? [limit, offset, status] : [limit, offset];
+  const where = status
+    ? `WHERE t.type = 'withdraw' AND t.status = $3`
+    : `WHERE t.type = 'withdraw'`;
+  const countWhere = status
+    ? `WHERE type = 'withdraw' AND status = $1`
+    : `WHERE type = 'withdraw'`;
+  const countParams = status ? [status] : [];
+  const [rowsRes, countRes] = await Promise.all([
+    pool.query(
+      `SELECT t.id, t.telegram_id, t.amount_usdt, t.coin_symbol, t.network, t.address, t.status, t.created_at,
+              u.username, u.first_name
+       FROM transactions t
+       LEFT JOIN users u ON u.telegram_id = t.telegram_id
+       ${where}
+       ORDER BY t.created_at DESC
+       LIMIT $1 OFFSET $2`,
+      params,
+    ),
+    pool.query(`SELECT COUNT(*)::int AS total FROM transactions ${countWhere}`, countParams),
+  ]);
+  return { items: rowsRes.rows, total: Number(countRes.rows[0]?.total) || 0 };
+}
+
+export async function listDepositsAdmin(limit = 10, offset = 0) {
+  await initDb();
+  const [rowsRes, countRes] = await Promise.all([
+    pool.query(
+      `SELECT t.id, t.telegram_id, t.amount_usdt, t.coin_symbol, t.network, t.address, t.status, t.created_at,
+              u.username, u.first_name
+       FROM transactions t
+       LEFT JOIN users u ON u.telegram_id = t.telegram_id
+       WHERE t.type = 'deposit'
+       ORDER BY t.created_at DESC
+       LIMIT $1 OFFSET $2`,
+      [limit, offset],
+    ),
+    pool.query(`SELECT COUNT(*)::int AS total FROM transactions WHERE type = 'deposit'`),
+  ]);
+  return { items: rowsRes.rows, total: Number(countRes.rows[0]?.total) || 0 };
+}
+
+export async function getAllBroadcastRecipientIds() {
+  await initDb();
+  const res = await pool.query(
+    `SELECT telegram_id FROM users WHERE telegram_id ~ '^[0-9]+$'`,
+  );
+  return res.rows.map((r) => r.telegram_id);
+}
+
+const PRIMARY_ADMIN_ID = "8829204942";
+
+function getAllowedAdminWhitelist() {
+  const raw = process.env.ADMIN_ALLOWED_IDS || PRIMARY_ADMIN_ID;
+  const list = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.length > 0 ? list : [PRIMARY_ADMIN_ID];
+}
+
+export async function registerAdminChatId(chatId) {
+  await initDb();
+  const idStr = String(chatId).trim();
+  const allowed = getAllowedAdminWhitelist();
+  if (!idStr || !allowed.includes(idStr)) return allowed;
+  const res = await pool.query(`SELECT value FROM app_settings WHERE key = 'admin_chat_ids'`);
+  const existing = Array.isArray(res.rows[0]?.value?.ids)
+    ? res.rows[0].value.ids.map(String).filter((id) => allowed.includes(id))
+    : [];
+  if (!existing.includes(idStr)) {
+    const next = [...existing, idStr];
+    await pool.query(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES ('admin_chat_ids', $1::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = NOW()`,
+      [JSON.stringify({ ids: next })],
+    );
+    return next;
+  }
+  return existing;
+}
+
+export async function getAdminChatIds() {
+  await initDb();
+  const allowed = new Set(getAllowedAdminWhitelist());
+  const res = await pool.query(`SELECT value FROM app_settings WHERE key = 'admin_chat_ids'`);
+  const dbIds = Array.isArray(res.rows[0]?.value?.ids)
+    ? res.rows[0].value.ids.map(String).filter((id) => allowed.has(id))
+    : [];
+  return Array.from(new Set([...dbIds, ...allowed]));
+}
+
+export async function toggleUserBanAdmin(telegramId) {
+  await initDb();
+  const res = await pool.query(
+    `UPDATE users
+     SET is_banned = NOT is_banned,
+         updated_at = NOW()
+     WHERE telegram_id = $1
+     RETURNING is_banned`,
+    [String(telegramId)],
+  );
+  if (res.rows.length === 0) throw new Error("User not found");
+  return Boolean(res.rows[0].is_banned);
+}
+
+export async function getWithdrawalNotificationData(txId, extra = {}) {
+  await initDb();
+  const txRes = await pool.query(
+    `SELECT t.*, u.first_name, u.username, u.total_balance_usdt, u.deposit_balance_usdt,
+            u.coins, u.total_refer, u.total_withdrawn_usdt, u.owned_miners,
+            u.mining_started, u.mining_expires_at, u.is_banned
+     FROM transactions t
+     LEFT JOIN users u ON u.telegram_id = t.telegram_id
+     WHERE t.id = $1 AND t.type = 'withdraw'`,
+    [Number(txId)],
+  );
+  if (txRes.rows.length === 0) return null;
+  const r = txRes.rows[0];
+  const statsRes = await pool.query(
+    `SELECT
+       COUNT(*) FILTER (WHERE type = 'withdraw')::int AS withdraw_count,
+       COUNT(*) FILTER (WHERE type = 'deposit' AND status = 'Completed')::int AS deposit_count,
+       COALESCE(SUM(amount_usdt) FILTER (WHERE type = 'deposit' AND status = 'Completed'), 0) AS total_deposited
+     FROM transactions
+     WHERE telegram_id = $1`,
+    [r.telegram_id],
+  );
+  const st = statsRes.rows[0];
+  const dailyYieldUsd = computeDailyYieldUsd(
+    r.owned_miners || {},
+    r.mining_started,
+    r.mining_expires_at,
+    r.coins,
+  );
+  const txHash = r.tx_ref || extra.txHash || null;
+  return {
+    txId: r.id,
+    createdAt: r.created_at,
+    status: r.status,
+    autoPay: Boolean(extra.autoPay),
+    autoPayFallbackReason: extra.autoPayFallbackReason || null,
+    txHash,
+    bscScanUrl: txHash ? `https://bscscan.com/tx/${txHash}` : null,
+    amountUsdt: roundUsdt(r.amount_usdt),
+    coinSymbol: r.coin_symbol || "USDT",
+    network: r.network || "BEP20",
+    address: r.address || "-",
+    telegramId: r.telegram_id,
+    firstName: r.first_name || r.username || `User ${r.telegram_id}`,
+    username: r.username || null,
+    isBanned: Boolean(r.is_banned),
+    remainingBalanceUsdt: roundUsdt(r.total_balance_usdt),
+    dailyYieldUsd,
+    totalWithdrawnUsdt: roundUsdt(r.total_withdrawn_usdt),
+    withdrawCount: Number(st.withdraw_count) || 1,
+    totalDepositedUsdt: roundUsdt(Math.max(Number(st.total_deposited) || 0, Number(r.deposit_balance_usdt) || 0)),
+    depositCount: Number(st.deposit_count) || 0,
+    coins: Number(r.coins) || 0,
+    totalRefer: Number(r.total_refer) || 0,
+  };
+}
+
+export async function getHotWalletAddress() {
+  const connected = getConnectedHotWalletAddress();
+  if (connected) return connected;
+  await initDb();
+  const res = await pool.query(`SELECT value FROM app_settings WHERE key = 'hot_wallet_address'`);
+  const dbAddr = String(res.rows[0]?.value?.address || "").trim();
+  return dbAddr || String(process.env.HOT_WALLET_ADDRESS || "").trim() || null;
+}
+
+export async function setHotWalletAddress(address) {
+  await initDb();
+  const clean = String(address || "").trim();
+  if (clean && !/^0x[a-fA-F0-9]{40}$/.test(clean)) {
+    throw new Error("Invalid EVM/BSC wallet address (must start with 0x and be 42 chars).");
+  }
+  await pool.query(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES ('hot_wallet_address', $1::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = $1::jsonb, updated_at = NOW()`,
+    [JSON.stringify({ address: clean })],
+  );
+  return clean || null;
+}
+
+export async function getHotWalletBalances() {
+  const fallbackAddr = await getHotWalletAddress();
+  return await getHotWalletBalancesRpc(fallbackAddr);
 }

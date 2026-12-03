@@ -68,9 +68,15 @@ export interface HydratedUserState {
 }
 
 async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T> {
+  const tgInitData =
+    (typeof window !== "undefined" ? window.Telegram?.WebApp?.initData : undefined) || "";
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (tgInitData) {
+    headers["X-Telegram-Init-Data"] = tgInitData;
+  }
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -96,9 +102,8 @@ export function startMiningApi(telegramId: string): Promise<{ state: HydratedUse
 
 export function collectMiningApi(
   telegramId: string,
-  clientMinedUsdt?: number,
 ): Promise<{ collected: number; state: HydratedUserState }> {
-  return postApi("/api/mining/collect", { telegramId, clientMinedUsdt });
+  return postApi("/api/mining/collect", { telegramId });
 }
 
 export function buyMinerApi(
@@ -111,9 +116,8 @@ export function buyMinerApi(
 export function openBoxApi(
   telegramId: string,
   boxId: string,
-  rewardUsd: number,
-): Promise<{ state: HydratedUserState }> {
-  return postApi("/api/boxes/open", { telegramId, boxId, rewardUsd });
+): Promise<{ rewardUsd: number; state: HydratedUserState }> {
+  return postApi("/api/boxes/open", { telegramId, boxId });
 }
 
 export function resetBoxesApi(telegramId: string): Promise<{ state: HydratedUserState }> {
