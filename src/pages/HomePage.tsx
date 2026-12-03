@@ -104,7 +104,7 @@ function useToast() {
   const show = useCallback((text: string) => {
     setMessage(text);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setMessage(null), 1800);
+    timer.current = setTimeout(() => setMessage(null), 2600);
   }, []);
 
   return { message, show };

@@ -1,6 +1,54 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 
 export type AppLang = "ru" | "en";
+
+const LANG_STORAGE_KEY = "zorqan_app_lang_v1";
+
+interface TgCloudStorage {
+  getItem?: (key: string, cb: (err: unknown, value?: string) => void) => void;
+  setItem?: (key: string, value: string, cb?: (err: unknown) => void) => void;
+}
+
+function getTgCloudStorage(): TgCloudStorage | null {
+  try {
+    return (
+      (window as unknown as { Telegram?: { WebApp?: { CloudStorage?: TgCloudStorage } } })
+        .Telegram?.WebApp?.CloudStorage ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function readStoredLang(): AppLang {
+  try {
+    const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+    if (saved === "en" || saved === "ru") return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "ru";
+}
+
+function persistLang(next: AppLang): void {
+  try {
+    window.localStorage.setItem(LANG_STORAGE_KEY, next);
+  } catch {
+    // Ignore storage quota errors
+  }
+  try {
+    getTgCloudStorage()?.setItem?.(LANG_STORAGE_KEY, next);
+  } catch {
+    // Ignore Telegram CloudStorage errors
+  }
+}
 
 interface LanguageContextValue {
   lang: AppLang;
@@ -12,10 +60,36 @@ interface LanguageContextValue {
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLang] = useState<AppLang>("ru");
+  const [lang, setLangState] = useState<AppLang>(() => readStoredLang());
+
+  useEffect(() => {
+    try {
+      const savedLocal = window.localStorage.getItem(LANG_STORAGE_KEY);
+      if (savedLocal === "en" || savedLocal === "ru") return;
+      getTgCloudStorage()?.getItem?.(LANG_STORAGE_KEY, (err, value) => {
+        if (!err && (value === "en" || value === "ru")) {
+          try {
+            window.localStorage.setItem(LANG_STORAGE_KEY, value);
+          } catch {}
+          setLangState(value);
+        }
+      });
+    } catch {
+      // Ignore storage read errors
+    }
+  }, []);
+
+  const setLang = useCallback((next: AppLang) => {
+    persistLang(next);
+    setLangState(next);
+  }, []);
 
   const toggleLang = useCallback(() => {
-    setLang((prev) => (prev === "ru" ? "en" : "ru"));
+    setLangState((prev) => {
+      const next: AppLang = prev === "ru" ? "en" : "ru";
+      persistLang(next);
+      return next;
+    });
   }, []);
 
   const tr = useCallback(

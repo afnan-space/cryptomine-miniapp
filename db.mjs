@@ -1037,6 +1037,20 @@ export async function submitWithdraw({
       throw new Error(`Minimum withdrawal for ${sym} is ${serverMin}$`);
     }
 
+    const limitRes = await client.query(
+      `SELECT COUNT(*)::int AS today_count
+       FROM transactions
+       WHERE telegram_id = $1
+         AND type = 'withdraw'
+         AND status != 'Rejected'
+         AND created_at >= DATE_TRUNC('day', NOW())`,
+      [uid],
+    );
+    const todayWithdrawCount = Number(limitRes.rows[0]?.today_count) || 0;
+    if (todayWithdrawCount >= 2) {
+      throw new Error("Daily Limit Reached (2/2): Please try again tomorrow.");
+    }
+
     const settingRes = await client.query(
       `SELECT value FROM app_settings WHERE key = 'auto_payment_enabled'`,
     );

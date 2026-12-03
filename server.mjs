@@ -480,6 +480,7 @@ const server = createServer(async (req, res) => {
       message.includes("required") ||
       message.includes("Insufficient") ||
       message.includes("Minimum") ||
+      message.includes("Daily Limit") ||
       message.includes("No Mystery") ||
       message.includes("already") ||
       message.includes("still running") ||
