@@ -91,10 +91,22 @@ export function isRunningInTelegram(): boolean {
 const MOBILE_TELEGRAM_PLATFORMS = new Set(["android", "android_x", "ios"]);
 
 /**
- * Strictly allows opening only inside Telegram mobile app (Android or iOS).
+ * Strictly allows opening only inside Telegram mobile app (Android or iOS),
+ * except when running on localhost / local LAN for local testing.
  * Blocks standard web browsers, Telegram Web (web/weba/webk), and Telegram Desktop (tdesktop/macos).
  */
 export function isMobileTelegramClient(): boolean {
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host.startsWith("192.168.") ||
+      host.startsWith("10.")
+    ) {
+      return true;
+    }
+  }
   const tg = window.Telegram?.WebApp;
   if (!tg) return false;
   const platform = (tg.platform ?? "").toLowerCase();
