@@ -322,4 +322,103 @@
   .btn-gold-glow {
     animation: gold-pulse 2s ease-in-out infinite;
   }
+
+  /* 3D Glossy Capsule Action Buttons on Wallet Page (Deposit & Withdraw) */
+  .wallet-action-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 46px;
+    padding: 0 14px;
+    border-radius: 13px;
+    overflow: hidden;
+    cursor: pointer;
+    transition:
+      transform 150ms ease,
+      filter 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  /* 4-sided curved 3D glossy bevel rim around all edges and corners */
+  .wallet-action-btn::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.24) 35%,
+      rgba(255, 255, 255, 0.12) 68%,
+      rgba(255, 255, 255, 0.42) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  /* Subtle top & bottom inner light effect (low-glow) */
+  .wallet-action-btn::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background:
+      radial-gradient(68% 32% at 50% 0%, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 100%),
+      radial-gradient(64% 26% at 50% 100%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .wallet-action-btn:active {
+    transform: scale(0.97);
+  }
+
+  .wallet-action-deposit {
+    color: #0b140e;
+    border: 1px solid rgba(10, 122, 54, 0.9);
+    background:
+      radial-gradient(70% 55% at 58% 12%, rgba(190, 255, 92, 0.48) 0%, rgba(190, 255, 92, 0) 75%),
+      linear-gradient(170deg, #8fff62 0%, #42f472 52%, #19e471 100%);
+    box-shadow:
+      0 -1px 5px rgba(132, 255, 90, 0.12),
+      0 2px 6px rgba(24, 232, 118, 0.16),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.6),
+      inset 0 -2.5px 3px rgba(9, 130, 58, 0.52),
+      inset 1.5px 0 2px rgba(255, 255, 255, 0.2),
+      inset -1.5px 0 2px rgba(255, 255, 255, 0.2);
+  }
+
+  .wallet-action-deposit:hover {
+    filter: brightness(1.04);
+  }
+
+  .wallet-action-withdraw {
+    color: #ffffff;
+    border: 1px solid rgba(56, 20, 158, 0.94);
+    background:
+      radial-gradient(65% 55% at 62% 10%, rgba(232, 82, 255, 0.44) 0%, rgba(232, 82, 255, 0) 74%),
+      linear-gradient(118deg, #3e4eff 0%, #7d32ff 48%, #c63cf6 84%, #9233ff 100%);
+    box-shadow:
+      0 -1px 5px rgba(208, 72, 255, 0.13),
+      0 2px 6px rgba(84, 58, 255, 0.18),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.55),
+      inset 0 -2.5px 3px rgba(42, 12, 132, 0.62),
+      inset 1.5px 0 2px rgba(255, 255, 255, 0.18),
+      inset -1.5px 0 2px rgba(255, 255, 255, 0.18);
+  }
+
+  .wallet-action-withdraw:hover {
+    filter: brightness(1.07);
+  }
 }

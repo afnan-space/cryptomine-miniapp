@@ -9,5 +9,11 @@ export default defineConfig({
     port: 5173,
     // allow Cloudflare quick-tunnel share links (random *.trycloudflare.com hosts)
     allowedHosts: [".trycloudflare.com"],
+    proxy: {
+      "/api": {
+        target: "http://localhost:3001",
+        changeOrigin: true,
+      },
+    },
   },
 });

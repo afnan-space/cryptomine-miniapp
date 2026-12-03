@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { initDb, syncUser } from "./db.mjs";
 
 const BOT_TOKEN =
   process.env.TELEGRAM_BOT_TOKEN ||
@@ -100,6 +101,21 @@ async function pollUpdates() {
           const msg = update.message;
           const text = msg?.text?.trim() || "";
           if (msg?.chat?.id && text.startsWith("/start")) {
+            const parts = text.split(/\s+/);
+            const startParam = parts.length > 1 ? parts[1] : null;
+            const fromUser = msg.from;
+            if (fromUser?.id) {
+              try {
+                await syncUser({
+                  telegramId: String(fromUser.id),
+                  username: fromUser.username ?? null,
+                  firstName: fromUser.first_name ?? null,
+                  startParam,
+                });
+              } catch (dbErr) {
+                console.error("Failed to sync user in Neon DB:", dbErr?.message || dbErr);
+              }
+            }
             await sendWelcome(msg.chat.id);
           }
         }
@@ -111,5 +127,6 @@ async function pollUpdates() {
   }
 }
 
+await initDb();
 await configureBotMenu();
 await pollUpdates();

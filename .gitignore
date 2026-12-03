@@ -24,6 +24,10 @@ dist-ssr
 *.sln
 *.sw?
 
+# Environment secrets
+.env
+.env.*
+
 # Binaries and local tools
 tools/cloudflared.exe
 tools/*.log

@@ -5,16 +5,20 @@
  */
 
 export interface TelegramUserData {
+  id: string | null;
   username: string | null;
   firstName: string | null;
   photoUrl: string | null;
+  startParam: string | null;
 }
 
 interface TelegramWebApp {
   ready: () => void;
   expand: () => void;
   initDataUnsafe?: {
+    start_param?: string;
     user?: {
+      id?: number | string;
       username?: string;
       first_name?: string;
       photo_url?: string;
@@ -48,13 +52,34 @@ export function initTelegramWebApp(): void {
 }
 
 export function getTelegramUser(): TelegramUserData | null {
-  const user = window.Telegram?.WebApp?.initDataUnsafe?.user;
+  const initData = window.Telegram?.WebApp?.initDataUnsafe;
+  const user = initData?.user;
+  const urlParams = new URLSearchParams(window.location.search);
+  const startParam =
+    initData?.start_param ??
+    urlParams.get("tgWebAppStartParam") ??
+    urlParams.get("start") ??
+    null;
+
   if (!user) return null;
   return {
+    id: user.id !== undefined && user.id !== null ? String(user.id) : null,
     username: user.username ?? null,
     firstName: user.first_name ?? null,
     photoUrl: user.photo_url ?? null,
+    startParam,
   };
+}
+
+export function getStartParam(): string | null {
+  const initData = window.Telegram?.WebApp?.initDataUnsafe;
+  const urlParams = new URLSearchParams(window.location.search);
+  return (
+    initData?.start_param ??
+    urlParams.get("tgWebAppStartParam") ??
+    urlParams.get("start") ??
+    null
+  );
 }
 
 export function isRunningInTelegram(): boolean {

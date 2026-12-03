@@ -1,28 +1,38 @@
 import { useEffect, useRef, useState } from "react";
+import lottie, { type AnimationItem } from "lottie-web";
 import { IconChevronRight, IconReferral } from "../components/icons";
 import { formatUsdt } from "../config/appData";
 import { useLang } from "../i18n/LanguageContext";
-import giftBox1 from "../assets/gift-box-1.png";
-import giftBox2 from "../assets/gift-box-2.png";
-import giftBox3 from "../assets/gift-box-3.png";
+import giftAnimationData from "../assets/gift.json";
 
-const GIFT_BOX_THEMES = [
-  {
-    src: giftBox1,
-    glow: "radial-gradient(circle, rgba(251,191,36,0.85) 0%, rgba(239,68,68,0.55) 45%, transparent 75%)",
-    floorGlow: "radial-gradient(ellipse at center, rgba(251,191,36,0.85) 0%, rgba(239,68,68,0.35) 45%, transparent 75%)",
-  },
-  {
-    src: giftBox2,
-    glow: "radial-gradient(circle, rgba(244,63,94,0.85) 0%, rgba(250,204,21,0.55) 45%, transparent 75%)",
-    floorGlow: "radial-gradient(ellipse at center, rgba(244,63,94,0.85) 0%, rgba(250,204,21,0.35) 45%, transparent 75%)",
-  },
-  {
-    src: giftBox3,
-    glow: "radial-gradient(circle, rgba(250,204,21,0.88) 0%, rgba(251,146,60,0.58) 45%, transparent 75%)",
-    floorGlow: "radial-gradient(ellipse at center, rgba(250,204,21,0.88) 0%, rgba(251,146,60,0.38) 45%, transparent 75%)",
-  },
-] as const;
+function triggerPhoneVibration(pattern: number[], telegramHaptic: "impact" | "success"): void {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(pattern);
+    }
+  } catch {}
+
+  try {
+    const haptic = (
+      window as unknown as {
+        Telegram?: {
+          WebApp?: {
+            HapticFeedback?: {
+              impactOccurred?: (style: string) => void;
+              notificationOccurred?: (type: string) => void;
+            };
+          };
+        };
+      }
+    ).Telegram?.WebApp?.HapticFeedback;
+
+    if (telegramHaptic === "impact") {
+      haptic?.impactOccurred?.("heavy");
+    } else {
+      haptic?.notificationOccurred?.("success");
+    }
+  } catch {}
+}
 
 const BOX_INSTRUCTIONS: { en: string; ru: string }[] = [
   {
@@ -118,9 +128,30 @@ export default function TasksPage({
 }) {
   const { tr } = useLang();
   const [isOpening, setIsOpening] = useState(false);
-  const [boxIndex, setBoxIndex] = useState(0);
   const [sparks, setSparks] = useState<VectorSpark[]>([]);
   const timersRef = useRef<number[]>([]);
+  const lottieContainerRef = useRef<HTMLDivElement | null>(null);
+  const lottieAnimRef = useRef<AnimationItem | null>(null);
+
+  useEffect(() => {
+    if (!lottieContainerRef.current) return;
+    const anim = lottie.loadAnimation({
+      container: lottieContainerRef.current,
+      renderer: "svg",
+      loop: true,
+      autoplay: true,
+      animationData: giftAnimationData,
+    });
+    lottieAnimRef.current = anim;
+    return () => {
+      lottieAnimRef.current = null;
+      anim.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    lottieAnimRef.current?.setSpeed(isOpening ? 2.2 : 1);
+  }, [isOpening]);
 
   useEffect(() => {
     return () => {
@@ -130,7 +161,6 @@ export default function TasksPage({
 
   const rewardUsd = openedBoxes["main-box"] ?? null;
   const isOpened = rewardUsd !== null;
-  const activeBox = GIFT_BOX_THEMES[boxIndex % GIFT_BOX_THEMES.length];
 
   const handleOpen = () => {
     if (isOpening || isOpened) return;
@@ -139,20 +169,7 @@ export default function TasksPage({
       return;
     }
     setIsOpening(true);
-
-    try {
-      (
-        window as unknown as {
-          Telegram?: {
-            WebApp?: {
-              HapticFeedback?: {
-                impactOccurred?: (style: string) => void;
-              };
-            };
-          };
-        }
-      ).Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
-    } catch {}
+    triggerPhoneVibration([40, 35, 65], "impact");
 
     const openTimer = window.setTimeout(() => {
       // Award 0.05 – 0.10 USDT
@@ -177,20 +194,7 @@ export default function TasksPage({
       setIsOpening(false);
       setSparks(burst);
       onOpenBox("main-box", reward);
-
-      try {
-        (
-          window as unknown as {
-            Telegram?: {
-              WebApp?: {
-                HapticFeedback?: {
-                  notificationOccurred?: (type: string) => void;
-                };
-              };
-            };
-          }
-        ).Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
-      } catch {}
+      triggerPhoneVibration([65, 45, 110], "success");
 
       const clearTimer = window.setTimeout(() => {
         setSparks([]);
@@ -202,7 +206,6 @@ export default function TasksPage({
   };
 
   const handleReset = () => {
-    setBoxIndex((prev) => (prev + 1) % GIFT_BOX_THEMES.length);
     onResetBoxes();
   };
 
@@ -227,32 +230,9 @@ export default function TasksPage({
         <div className="h-10 w-10" aria-hidden />
       </div>
 
-      {/* Centered Hero 3D Gift Box with Thick Blurred Color-Matched Glow */}
+      {/* Centered Hero Lottie Gift Box (no glow underneath) */}
       <div className="relative flex flex-col items-center justify-center pt-1">
         <div className="relative flex h-56 w-56 items-center justify-center">
-          {/* Outer wide thick blurred aura */}
-          <div
-            aria-hidden
-            style={{ background: activeBox.glow }}
-            className={`pointer-events-none absolute -inset-14 z-0 rounded-full blur-3xl transition-all duration-500 ${
-              isOpened ? "scale-120 opacity-100" : isOpening ? "scale-115 opacity-100" : "scale-105 opacity-95"
-            }`}
-          />
-
-          {/* Tighter dense core bloom directly behind the box */}
-          <div
-            aria-hidden
-            style={{ background: activeBox.glow }}
-            className="pointer-events-none absolute -inset-4 z-0 rounded-full blur-2xl opacity-90"
-          />
-
-          {/* Thick glow floor underneath the box */}
-          <div
-            aria-hidden
-            style={{ background: activeBox.floorGlow }}
-            className="pointer-events-none absolute -bottom-2 z-0 h-16 w-60 rounded-full blur-2xl opacity-95"
-          />
-
           {/* Subtle light rays when opened */}
           {isOpened && (
             <div
@@ -274,7 +254,7 @@ export default function TasksPage({
             <VectorParticle key={spark.id} spark={spark} />
           ))}
 
-          {/* Clickable 3D Gift Box Image */}
+          {/* Clickable Lottie Gift Animation */}
           <button
             type="button"
             onClick={handleOpen}
@@ -288,11 +268,9 @@ export default function TasksPage({
                 : "transition-transform hover:scale-105 active:scale-95 cursor-pointer"
             }`}
           >
-            <img
-              src={activeBox.src}
-              alt="Mystery Gift Box"
-              draggable={false}
-              className="h-full w-full select-none object-contain drop-shadow-[0_18px_28px_rgba(0,0,0,0.6)]"
+            <div
+              ref={lottieContainerRef}
+              className="h-full w-full select-none drop-shadow-[0_18px_28px_rgba(0,0,0,0.6)]"
             />
           </button>
 

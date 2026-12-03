@@ -1,0 +1,168 @@
+export interface DbUserProfile {
+  telegramId: string;
+  username: string | null;
+  firstName: string | null;
+  photoUrl: string | null;
+  totalBalanceUsdt: number;
+  depositBalanceUsdt: number;
+  minedUsdt: number;
+  miningRatePerSec: number;
+  coins: number;
+  giftBoxesAvailable: number;
+  openedBoxes: Record<string, number>;
+  ownedMiners: Record<string, number>;
+  referCode: string;
+  referredBy: string | null;
+  totalRefer: number;
+  referralBonusUsdt: number;
+  totalWithdrawnUsdt: number;
+  hasDeposited: boolean;
+}
+
+export interface DbTransactionItem {
+  id: string;
+  type: "deposit" | "withdraw" | "referral" | "mining" | "miner_buy" | "gift_box";
+  title: string;
+  amountUsdt: number;
+  coinDelta: number;
+  coinSymbol: string | null;
+  network: string | null;
+  address: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface DbReferralItem {
+  id: string;
+  referredId: string;
+  name: string;
+  username: string;
+  avatar: string | null;
+  rewardEarned: number;
+  spinsAwarded: number;
+  coinsAwarded: number;
+  commissionUsdt: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface DbNotificationItem {
+  id: string;
+  category: "system" | "referral";
+  titleEn: string;
+  titleRu: string;
+  bodyEn: string;
+  bodyRu: string;
+  unread: boolean;
+  createdAt: string;
+}
+
+export interface HydratedUserState {
+  user: DbUserProfile;
+  history: DbTransactionItem[];
+  referrals: DbReferralItem[];
+  notifications: DbNotificationItem[];
+}
+
+async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export function syncUserState(payload: {
+  telegramId: string;
+  username?: string | null;
+  firstName?: string | null;
+  photoUrl?: string | null;
+  startParam?: string | null;
+}): Promise<HydratedUserState> {
+  return postApi<HydratedUserState>("/api/user/sync", payload);
+}
+
+export function collectMiningApi(
+  telegramId: string,
+  clientMinedUsdt?: number,
+): Promise<{ collected: number; state: HydratedUserState }> {
+  return postApi("/api/mining/collect", { telegramId, clientMinedUsdt });
+}
+
+export function buyMinerApi(
+  telegramId: string,
+  machineId: string,
+): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/miners/buy", { telegramId, machineId });
+}
+
+export function openBoxApi(
+  telegramId: string,
+  boxId: string,
+  rewardUsd: number,
+): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/boxes/open", { telegramId, boxId, rewardUsd });
+}
+
+export function resetBoxesApi(telegramId: string): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/boxes/reset", { telegramId });
+}
+
+export function creditDepositApi(payload: {
+  telegramId: string;
+  amountUsdt: number;
+  coinSymbol: string;
+  network: string;
+  depositAddress?: string;
+  txRef?: string;
+}): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/wallet/deposit/credit", payload);
+}
+
+export function submitWithdrawApi(payload: {
+  telegramId: string;
+  coinSymbol: string;
+  network: string;
+  address: string;
+  minWithdraw: number;
+}): Promise<{ amount: number; state: HydratedUserState }> {
+  return postApi("/api/wallet/withdraw", payload);
+}
+
+export function saveDepositSessionApi(payload: {
+  telegramId: string;
+  coinId: string;
+  depositAddress: string;
+  requestId?: string;
+  checkEndpoint?: string;
+  quotedAmountUsd: number;
+  expiresAt: number;
+}): Promise<{ ok: boolean }> {
+  return postApi("/api/deposit-session", payload);
+}
+
+export function expireDepositSessionApi(payload: {
+  telegramId: string;
+  coinId: string;
+  depositAddress?: string;
+}): Promise<{ ok: boolean }> {
+  return postApi("/api/deposit-session/expire", payload);
+}
+
+export function markNotificationReadApi(
+  telegramId: string,
+  notificationId: string,
+): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/notifications/read", { telegramId, notificationId });
+}
+
+export function markAllNotificationsReadApi(
+  telegramId: string,
+): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/notifications/read-all", { telegramId });
+}

@@ -8,6 +8,20 @@ import crystalCaveBg from "../assets/crystal-cave-bg.webp";
 import UpgradeBanner from "../components/UpgradeBanner";
 import { MINERS } from "../config/miners";
 import { MINING_DATA } from "../config/appData";
+import {
+  buyMinerApi,
+  collectMiningApi,
+  creditDepositApi,
+  markAllNotificationsReadApi,
+  markNotificationReadApi,
+  openBoxApi,
+  resetBoxesApi,
+  submitWithdrawApi,
+  syncUserState,
+  type DbReferralItem,
+  type DbTransactionItem,
+  type HydratedUserState,
+} from "../config/api";
 import MinersPage from "./MinersPage";
 import TasksPage from "./TasksPage";
 import EarnPage, { type EarnSubTab } from "./EarnPage";
@@ -93,6 +107,18 @@ function useToast() {
   return { message, show };
 }
 
+function formatNotifTime(iso?: string): { en: string; ru: string } {
+  if (!iso) return { en: "System", ru: "Система" };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { en: "Recent", ru: "Недавно" };
+  const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (diffMin < 1) return { en: "Just now", ru: "Только что" };
+  if (diffMin < 60) return { en: `${diffMin}m ago`, ru: `${diffMin}м назад` };
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return { en: `${diffHr}h ago`, ru: `${diffHr}ч назад` };
+  return { en: "Earlier", ru: "Ранее" };
+}
+
 export default function HomePage() {
   const user = useTelegramUser();
   const { tr } = useLang();
@@ -104,10 +130,17 @@ export default function HomePage() {
   const [minedUsdt, setMinedUsdt] = useState<number>(MINING_DATA.balanceUsdt);
   /** Static Wallet balance (does not tick automatically with live mining). */
   const [walletBalanceUsdt, setWalletBalanceUsdt] = useState<number>(0);
-  const [depositBalanceUsdt, setDepositBalanceUsdt] = useState<number>(MINING_DATA.depositBalanceUsdt);
+  const [depositBalanceUsdt, setDepositBalanceUsdt] = useState<number>(0);
+  const [coins, setCoins] = useState<number>(0);
+  const [totalWithdrawnUsdt, setTotalWithdrawnUsdt] = useState<number>(0);
+  const [referCode, setReferCode] = useState<string>(user.telegramId);
+  const [totalRefer, setTotalRefer] = useState<number>(0);
+  const [referralBonusUsdt, setReferralBonusUsdt] = useState<number>(0);
+  const [referrals, setReferrals] = useState<DbReferralItem[]>([]);
+  const [history, setHistory] = useState<DbTransactionItem[]>([]);
   const [hasDeposited, setHasDeposited] = useState(false);
   const [giftBoxesAvailable, setGiftBoxesAvailable] = useState<number>(MINING_DATA.giftBoxesAvailable);
-  /** Demo ownership: machine id → owned level (0/absent = not bought). Starter miner: m5 (Stone Miner) */
+  /** Ownership: machine id → owned level (0/absent = not bought). Starter miner: m5 (Stone Miner) */
   const [ownedLevels, setOwnedLevels] = useState<Record<string, number>>({ m5: 1 });
   /** Opened mystery gift boxes: box id → USD reward won. */
   const [openedBoxes, setOpenedBoxes] = useState<Record<string, number>>({});
@@ -115,6 +148,64 @@ export default function HomePage() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifPhase, setNotifPhase] = useState<"up" | "down">("up");
   const notifTimerRef = useRef<number | null>(null);
+
+  const applyHydratedState = useCallback((state: HydratedUserState) => {
+    if (!state?.user) return;
+    const u = state.user;
+    setMinedUsdt(u.minedUsdt);
+    setWalletBalanceUsdt(u.totalBalanceUsdt);
+    setDepositBalanceUsdt(u.depositBalanceUsdt);
+    setCoins(u.coins);
+    setTotalWithdrawnUsdt(u.totalWithdrawnUsdt);
+    setReferCode(u.referCode || u.telegramId);
+    setTotalRefer(u.totalRefer);
+    setReferralBonusUsdt(u.referralBonusUsdt);
+    setHasDeposited(u.hasDeposited);
+    setGiftBoxesAvailable(u.giftBoxesAvailable);
+    setOwnedLevels(u.ownedMiners || { m5: 1 });
+    setOpenedBoxes(u.openedBoxes || {});
+    setHistory(state.history || []);
+    setReferrals(state.referrals || []);
+    if (Array.isArray(state.notifications) && state.notifications.length > 0) {
+      setNotifications(
+        state.notifications.map((n) => {
+          const t = formatNotifTime(n.createdAt);
+          return {
+            id: n.id,
+            category: n.category,
+            titleEn: n.titleEn,
+            titleRu: n.titleRu,
+            bodyEn: n.bodyEn,
+            bodyRu: n.bodyRu,
+            timeEn: t.en,
+            timeRu: t.ru,
+            unread: n.unread,
+          };
+        }),
+      );
+    }
+  }, []);
+
+  // Sync user with Neon DB on mount
+  useEffect(() => {
+    let cancelled = false;
+    syncUserState({
+      telegramId: user.telegramId,
+      username: user.username,
+      firstName: user.firstName,
+      photoUrl: user.avatarUrl.startsWith("http") ? user.avatarUrl : null,
+      startParam: user.startParam,
+    })
+      .then((state) => {
+        if (!cancelled) applyHydratedState(state);
+      })
+      .catch((err) => {
+        console.warn("Neon DB sync fallback:", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user.telegramId, user.username, user.firstName, user.avatarUrl, user.startParam, applyHydratedState]);
 
   useEffect(() => {
     return () => {
@@ -150,22 +241,28 @@ export default function HomePage() {
         setDepositBalanceUsdt((prev) => Math.max(0, Math.round((prev - machine.priceNum) * 100) / 100));
       }
       setOwnedLevels((prev) => ({ ...prev, [id]: 1 }));
+      buyMinerApi(user.telegramId, id)
+        .then(({ state }) => applyHydratedState(state))
+        .catch(() => {});
     },
-    [],
+    [user.telegramId, applyHydratedState],
   );
 
   const handleOpenDeposit = useCallback(() => {
     setActiveTab("wallet");
   }, []);
 
-  // Home Mine Now: silently transfer mined USDT into Wallet balance without opening any modal
+  // Home Mine Now: silently transfer mined USDT into Wallet balance & persist to Neon DB
   const handleMine = useCallback(() => {
     if (minedUsdt <= 0) return;
     const collected = Math.round(minedUsdt * 100000) / 100000;
     setWalletBalanceUsdt((prev) => Math.round((prev + collected) * 100000) / 100000);
     setMinedUsdt(0);
     show(`+${collected.toFixed(5)} USDT ${tr("sent to Wallet!", "отправлено в кошелёк!")}`);
-  }, [minedUsdt, show, tr]);
+    collectMiningApi(user.telegramId, collected)
+      .then(({ state }) => applyHydratedState(state))
+      .catch(() => {});
+  }, [minedUsdt, show, tr, user.telegramId, applyHydratedState]);
 
   const handleQuickAction = useCallback(
     (id: string, label: string) => {
@@ -201,28 +298,36 @@ export default function HomePage() {
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => prev.map((item) => ({ ...item, unread: false })));
-  }, []);
+    markAllNotificationsReadApi(user.telegramId)
+      .then(({ state }) => applyHydratedState(state))
+      .catch(() => {});
+  }, [user.telegramId, applyHydratedState]);
+
   const handleTab = useCallback((tab: TabId) => {
     if (tab === "earn") setEarnSubTab("referral");
     if (tab !== "wallet") setWalletSubView(null);
     setActiveTab(tab);
   }, []);
+
   const handleOpenBox = useCallback(
     (boxId: string, rewardUsd: number) => {
       setWalletBalanceUsdt((prev) => Math.round((prev + rewardUsd) * 100000) / 100000);
       setGiftBoxesAvailable((prev) => Math.max(0, prev - 1));
       setOpenedBoxes((prev) => ({ ...prev, [boxId]: rewardUsd }));
       show(`+${rewardUsd.toFixed(2)} USDT added to Wallet!`);
+      openBoxApi(user.telegramId, boxId, rewardUsd)
+        .then(({ state }) => applyHydratedState(state))
+        .catch(() => {});
     },
-    [show],
+    [show, user.telegramId, applyHydratedState],
   );
+
   const handleResetBoxes = useCallback(() => {
     setOpenedBoxes({});
-  }, []);
-  const handleAddReferralBox = useCallback(() => {
-    setGiftBoxesAvailable((prev) => prev + 1);
-    show("+1 Mystery Gift Box earned from referral!");
-  }, [show]);
+    resetBoxesApi(user.telegramId)
+      .then(({ state }) => applyHydratedState(state))
+      .catch(() => {});
+  }, [user.telegramId, applyHydratedState]);
 
   return (
     <div className="relative min-h-dvh">
@@ -296,21 +401,37 @@ export default function HomePage() {
             ) : activeTab === "earn" ? (
               <EarnPage
                 initialSubTab={earnSubTab}
+                referCode={referCode}
+                totalRefer={totalRefer}
+                referralBonusUsdt={referralBonusUsdt}
+                referrals={referrals}
                 onBack={() => setActiveTab("home")}
                 onNotify={show}
-                onReferralEarned={handleAddReferralBox}
               />
             ) : activeTab === "wallet" ? (
               <WalletPage
                 onBack={() => setActiveTab("home")}
+                telegramId={user.telegramId}
                 balanceUsdt={walletBalanceUsdt}
                 depositBalanceUsdt={depositBalanceUsdt}
+                coins={coins}
+                totalWithdrawnUsdt={totalWithdrawnUsdt}
+                historyItems={history}
                 subView={walletSubView}
                 onSubViewChange={setWalletSubView}
-                onUpdateBalance={setWalletBalanceUsdt}
-                onAddDepositBalance={(amount) => {
-                  setHasDeposited(true);
-                  setDepositBalanceUsdt((prev) => Math.round((prev + amount) * 100000) / 100000);
+                onDepositCredited={async (payload) => {
+                  const { state } = await creditDepositApi({
+                    telegramId: user.telegramId,
+                    ...payload,
+                  });
+                  applyHydratedState(state);
+                }}
+                onWithdrawSubmitted={async (payload) => {
+                  const { state } = await submitWithdrawApi({
+                    telegramId: user.telegramId,
+                    ...payload,
+                  });
+                  applyHydratedState(state);
                 }}
                 onNotify={show}
               />
@@ -394,11 +515,12 @@ export default function HomePage() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       setNotifications((prev) =>
                         prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)),
-                      )
-                    }
+                      );
+                      markNotificationReadApi(user.telegramId, item.id).catch(() => {});
+                    }}
                     className={`flex items-start gap-3 rounded-2xl p-3.5 text-left transition-colors cursor-pointer ${
                       item.unread
                         ? "bg-white shadow-xs ring-1 ring-[#007AFF]/25"

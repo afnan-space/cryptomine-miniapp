@@ -7,21 +7,22 @@ import {
   IconShare,
 } from "../components/icons";
 import { LEADERBOARD_DATA, type LeaderboardPeriod } from "../config/leaderboard";
+import { type DbReferralItem } from "../config/api";
 import {
-  DEMO_INVITED_FRIENDS,
-  DEMO_REFERRAL_STATS,
   REFERRAL_CONFIG,
 } from "../config/referral";
 import medal1 from "../assets/medal-1.png";
 import medal2 from "../assets/medal-2.png";
 import medal3 from "../assets/medal-3.png";
 import usdtLogo from "../assets/usdt-logo.png";
+import coinBalanceImg from "../assets/coin-balance.png";
+import avatarPlaceholder from "../assets/avatar-placeholder.png";
 import { openExternalLink } from "../telegram/useTelegram";
 import { useTelegramUser } from "../telegram/useTelegramUser";
 import { AnimatedCounter } from "../components/AnimatedCounter";
 import { useLang } from "../i18n/LanguageContext";
 import { Sticker } from "../stickers/Sticker";
-import { trophy, gift } from "../stickers/icons";
+import { trophy } from "../stickers/icons";
 
 export type EarnSubTab = "leaderboard" | "referral";
 
@@ -78,13 +79,35 @@ function RankBadge({ rank }: { rank: number }) {
   );
 }
 
+function formatJoinDate(iso?: string): string {
+  if (!iso) return "Just now";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 60) return "Just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) {
+    return `Today, ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  }
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
 export default function EarnPage({
   initialSubTab = "referral",
+  referCode: propReferCode,
+  totalRefer = 0,
+  referralBonusUsdt = 0,
+  referrals = [],
   onBack,
   onNotify,
   onReferralEarned,
 }: {
   initialSubTab?: EarnSubTab;
+  referCode?: string;
+  totalRefer?: number;
+  referralBonusUsdt?: number;
+  referrals?: DbReferralItem[];
   onBack: () => void;
   onNotify?: (message: string) => void;
   onReferralEarned?: () => void;
@@ -101,7 +124,7 @@ export default function EarnPage({
     user.displayName && user.displayName !== "@guest_miner"
       ? user.displayName
       : "@User123";
-  const refCode = userHandle.replace(/^@/, "") || "user123";
+  const refCode = propReferCode || user.telegramId || userHandle.replace(/^@/, "") || "user123";
   const refLink = `https://t.me/${REFERRAL_CONFIG.botUsername}?start=ref_${refCode}`;
 
   const handleCopyLink = async () => {
@@ -156,13 +179,13 @@ export default function EarnPage({
         <button
           type="button"
           onClick={onBack}
-          className="flex h-10 w-10 items-center justify-center rounded-2xl border border-white/15 bg-navy-900/80 text-white shadow-md transition-all duration-150 active:scale-95 hover:bg-navy-800"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/12 bg-[#101624]/80 text-white shadow-md backdrop-blur-md transition-all duration-150 active:scale-95 hover:bg-white/15 cursor-pointer"
           aria-label="Back to home"
         >
           <IconChevronRight className="h-5 w-5 rotate-180" />
         </button>
 
-        <h2 className="text-lg font-black tracking-wide text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
+        <h2 className="text-lg font-extrabold tracking-wide text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
           {subTab === "leaderboard"
             ? tr("Top Miners", "Топ майнеров")
             : tr("Referral Hub", "Рефералы")}
@@ -171,44 +194,57 @@ export default function EarnPage({
         <button
           type="button"
           onClick={() => onNotify?.("Options")}
-          className="flex h-10 w-10 items-center justify-center rounded-2xl border border-white/15 bg-navy-900/80 text-white shadow-md transition-all duration-150 active:scale-95 hover:bg-navy-800"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/12 bg-[#101624]/80 text-white shadow-md backdrop-blur-md transition-all duration-150 active:scale-95 hover:bg-white/15 cursor-pointer"
           aria-label="More options"
         >
           <IconKebab className="h-5 w-5" />
         </button>
       </div>
 
-      {/* Main Switcher: Flat Glass Dual Pill with Gold Slider */}
-      <div className="relative flex rounded-3xl border border-white/10 bg-navy-900/85 p-1.5 backdrop-blur-md">
-        {/* Animated Gold Sliding Pill */}
+      {/* Main Switcher: Dark Glass Dual Pill with Blue Slider on Referral */}
+      <div className="relative flex rounded-full border border-white/12 bg-[#0e1422]/82 p-1 backdrop-blur-xl">
+        {/* Animated Sliding Pill */}
         <div
-          className={`pointer-events-none absolute bottom-1.5 top-1.5 w-[calc(50%-6px)] rounded-2xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 shadow-[0_4px_14px_rgba(255,201,60,0.3)] transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
-            subTab === "leaderboard" ? "left-1.5" : "left-[calc(50%+1.5px)]"
+          className={`pointer-events-none absolute bottom-1 top-1 w-[calc(50%-4px)] rounded-full transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
+            subTab === "leaderboard"
+              ? "left-1 bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 shadow-[0_4px_14px_rgba(255,201,60,0.3)]"
+              : "left-[calc(50%+1px)] bg-gradient-to-b from-[#2f8bff] to-[#1468e8] shadow-[0_4px_14px_rgba(29,123,245,0.35)]"
           }`}
         />
 
         <button
           type="button"
           onClick={() => setSubTab("leaderboard")}
-          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-2xl py-2 text-xs font-black transition-colors duration-200 active:scale-95 ${
-            subTab === "leaderboard" ? "text-navy-950" : "text-slate-400 hover:text-white"
+          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-full py-2 text-xs font-bold transition-colors duration-200 active:scale-95 cursor-pointer ${
+            subTab === "leaderboard" ? "text-navy-950" : "text-slate-300 hover:text-white"
           }`}
         >
-          <div className="h-5 w-5 shrink-0">
-            <Sticker icon={trophy} />
-          </div>
+          {subTab === "referral" ? (
+            <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden>
+              <path d="M4 10v4h3l6 4V6L7 10H4z" fill="#fbbf24" />
+              <path d="M13 6l5-2v16l-5-2V6z" fill="#f59e0b" />
+              <path d="M7 14l1.5 5h2.2L9.2 14H7z" fill="#d97706" />
+            </svg>
+          ) : (
+            <div className="h-5 w-5 shrink-0">
+              <Sticker icon={trophy} />
+            </div>
+          )}
           <span>{tr("Leaderboard", "Рейтинг")}</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab("referral")}
-          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-2xl py-2 text-xs font-black transition-colors duration-200 active:scale-95 ${
-            subTab === "referral" ? "text-navy-950" : "text-slate-400 hover:text-white"
+          className={`relative z-10 flex flex-1 items-center justify-center gap-2 rounded-full py-2 text-xs font-bold transition-colors duration-200 active:scale-95 cursor-pointer ${
+            subTab === "referral" ? "text-white" : "text-slate-300 hover:text-white"
           }`}
         >
-          <div className="h-5 w-5 shrink-0">
-            <Sticker icon={gift} />
-          </div>
+          <svg viewBox="0 0 24 24" className="h-4.5 w-4.5 shrink-0" aria-hidden>
+            <circle cx="9.5" cy="8.5" r="3.2" fill="#e2e8f0" />
+            <path d="M3.5 19.5c.6-3.3 2.9-5 6-5s5.4 1.7 6 5H3.5z" fill="#ffffff" />
+            <circle cx="16.5" cy="9.5" r="2.5" fill="#fde047" />
+            <path d="M14.5 19.5c.4-2.3 1.8-3.6 4-3.8 1.5.2 2.7 1.3 3 3.8h-7z" fill="#facc15" />
+          </svg>
           <span>{tr("Referral", "Рефералы")}</span>
         </button>
       </div>
@@ -372,33 +408,43 @@ export default function EarnPage({
         </div>
       )}
 
-      {/* ===================== SUBTAB: REFERRAL (iPhone Frosted Glass + Clay Pill Buttons) ===================== */}
+      {/* ===================== SUBTAB: REFERRAL ===================== */}
       {subTab === "referral" && (
         <div className="flex flex-col gap-3.5">
-          {/* Hero Frosted Glass Card with Subtle Color Pools Underneath */}
-          <div className="relative overflow-hidden rounded-[28px] bg-white/12 p-5 shadow-[0_20px_44px_rgba(0,0,0,0.35)] backdrop-blur-2xl">
-            {/* Soft colored ambient glow pools beneath frosted surface */}
-            <div
-              aria-hidden
-              className="pointer-events-none -z-10 absolute -left-8 -top-8 h-36 w-36 rounded-full bg-[#38bdf8]/35 blur-3xl"
-            />
-            <div
-              aria-hidden
-              className="pointer-events-none -z-10 absolute -bottom-10 -right-6 h-40 w-40 rounded-full bg-[#fbbf24]/30 blur-3xl"
-            />
-
+          {/* Hero Referral Program Card */}
+          <div className="relative overflow-hidden rounded-2xl border border-white/12 bg-[#0e1422]/82 p-4 shadow-[0_12px_30px_rgba(2,6,20,0.45)] backdrop-blur-xl">
             <div className="flex items-center gap-3.5">
-              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/15 p-1.5 backdrop-blur-md">
-                <Sticker icon={gift} className="h-12 w-12" />
+              {/* 3D White Gift Box with Blue Ribbon & Yellow Sparks */}
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-[#171d2c]/90 p-1.5 shadow-inner">
+                <svg viewBox="0 0 64 64" className="h-13 w-13" aria-hidden>
+                  {/* Yellow sparkle lines top-right */}
+                  <path d="M51 11l3-4M54 16l5-1M46 9l1-4" stroke="#facc15" strokeWidth="2.4" strokeLinecap="round" />
+                  {/* Box base */}
+                  <rect x="12" y="27" width="40" height="26" rx="3" fill="#e2e8f0" />
+                  <rect x="12" y="27" width="20" height="26" rx="3" fill="#f8fafc" />
+                  {/* Lid */}
+                  <rect x="9" y="20" width="46" height="9" rx="2.5" fill="#cbd5e1" />
+                  <rect x="9" y="20" width="23" height="9" rx="2.5" fill="#ffffff" />
+                  {/* Blue vertical ribbon */}
+                  <rect x="27" y="20" width="10" height="33" fill="#1d6ff2" />
+                  <rect x="27" y="20" width="5" height="33" fill="#3b82f6" />
+                  {/* Blue horizontal ribbon on lid */}
+                  <rect x="9" y="23" width="46" height="3.5" fill="#2563eb" />
+                  {/* Bow loops */}
+                  <path d="M32 20c-6-8-14-7-14-2 0 4 8 4 14 2z" fill="#3b82f6" />
+                  <path d="M32 20c6-8 14-7 14-2 0 4-8 4-14 2z" fill="#1d4ed8" />
+                  <circle cx="32" cy="19.5" r="3" fill="#60a5fa" />
+                </svg>
               </div>
+
               <div className="min-w-0 flex-1">
-                <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/70">
+                <span className="inline-block rounded-full bg-[#9cc5ff] px-3 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#0c2a5c]">
                   {tr("Referral Program", "Реферальная программа")}
                 </span>
-                <h3 className="mt-0.5 text-lg font-extrabold leading-tight text-white">
+                <h3 className="mt-1.5 text-[18px] font-extrabold leading-tight text-white">
                   {tr("Invite Friends & Earn", "Приглашайте друзей")}
                 </h3>
-                <p className="mt-0.5 text-xs font-medium text-white/75">
+                <p className="mt-0.5 text-xs font-medium leading-snug text-slate-300">
                   {tr(
                     `Earn ${REFERRAL_CONFIG.boxesPerInvite} Spin + ${REFERRAL_CONFIG.coinsPerInvite} Coins per friend & ${REFERRAL_CONFIG.commissionRatePercent}% on ${REFERRAL_CONFIG.minDepositForCommissionUsd}$+ deposits.`,
                     `${REFERRAL_CONFIG.boxesPerInvite} спин + ${REFERRAL_CONFIG.coinsPerInvite} монет за друга и ${REFERRAL_CONFIG.commissionRatePercent}% с депозитов от ${REFERRAL_CONFIG.minDepositForCommissionUsd}$.`,
@@ -407,94 +453,113 @@ export default function EarnPage({
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-2">
-              <div className="rounded-2xl bg-white px-2.5 py-2.5 text-center shadow-md">
-                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+            {/* 3 Reward Mini-Cards */}
+            <div className="mt-4 grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl border border-white/12 bg-[#141a29]/88 px-2 py-2.5 text-center">
+                <span className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400">
                   {tr("Per Invite", "За друга")}
                 </span>
-                <p className="mt-0.5 text-xs font-black text-navy-950">
-                  +{REFERRAL_CONFIG.boxesPerInvite} {tr("Spin", "Спин")}
+                <p className="mt-1 flex items-center justify-center gap-1.5 text-xs font-bold text-white">
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden>
+                    <path d="M12 12c0-4 3.5-7 5-4s-1 5-5 4z" fill="#60a5fa" />
+                    <path d="M12 12c4 0 7 3.5 4 5s-5-1-4-5z" fill="#2563eb" />
+                    <path d="M12 12c0 4-3.5 7-5 4s1-5 5-4z" fill="#60a5fa" />
+                    <path d="M12 12c-4 0-7-3.5-4-5s5 1 4 5z" fill="#3b82f6" />
+                    <circle cx="12" cy="12" r="2" fill="#e0f2fe" />
+                  </svg>
+                  <span>
+                    +{REFERRAL_CONFIG.boxesPerInvite} {tr("Spin", "Спин")}
+                  </span>
                 </p>
               </div>
-              <div className="rounded-2xl bg-sky-50 px-2.5 py-2.5 text-center shadow-md">
-                <span className="text-[9px] font-bold uppercase tracking-wider text-sky-700/80">
+
+              <div className="rounded-xl border border-white/12 bg-[#141a29]/88 px-2 py-2.5 text-center">
+                <span className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400">
                   {tr("Coin Bonus", "Монеты")}
                 </span>
-                <p className="mt-0.5 text-xs font-black text-sky-900">
-                  +{REFERRAL_CONFIG.coinsPerInvite} {tr("Coins", "Монет")}
+                <p className="mt-1 flex items-center justify-center gap-1 text-xs font-bold text-white">
+                  <img src={coinBalanceImg} alt="" className="h-4 w-4 shrink-0 object-contain" />
+                  <span>
+                    + {REFERRAL_CONFIG.coinsPerInvite} {tr("Coins", "Монет")}
+                  </span>
                 </p>
               </div>
-              <div className="rounded-2xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 px-2.5 py-2.5 text-center shadow-md">
-                <span className="text-[9px] font-bold uppercase tracking-wider text-navy-950/70">
+
+              <div className="rounded-xl border border-white/12 bg-[#141a29]/88 px-2 py-2.5 text-center">
+                <span className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400">
                   {tr("Deposit Share", "С депозита")}
                 </span>
-                <p className="mt-0.5 text-xs font-black text-navy-950">
-                  {REFERRAL_CONFIG.commissionRatePercent}% USDT
+                <p className="mt-1 flex items-center justify-center gap-1.5 text-xs font-bold text-white">
+                  <img src={usdtLogo} alt="USDT" className="h-4 w-4 shrink-0 object-contain" />
+                  <span>{REFERRAL_CONFIG.commissionRatePercent}% USDT</span>
                 </p>
               </div>
             </div>
           </div>
 
-          {/* 2-Column iOS Frosted Stats with Subtle Underglows */}
+          {/* 2-Column Stat Cards */}
           <div className="grid grid-cols-2 gap-3">
-            <div className="relative overflow-hidden rounded-[24px] bg-white/12 p-4 text-center shadow-[0_14px_32px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
-              <div
-                aria-hidden
-                className="pointer-events-none -z-10 absolute -bottom-6 left-1/2 h-24 w-24 -translate-x-1/2 rounded-full bg-[#38bdf8]/35 blur-2xl"
-              />
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/65">
-                {tr("Friends Invited", "Приглашено")}
-              </span>
-              <p className="mt-1 tabular-nums text-[26px] font-extrabold leading-none text-white">
-                <AnimatedCounter value={DEMO_REFERRAL_STATS.totalInvited} duration={600} />
-              </p>
+            <div className="flex items-center gap-3 rounded-2xl border border-white/12 bg-[#0e1422]/82 px-3.5 py-3 shadow-[0_8px_24px_rgba(2,6,20,0.4)] backdrop-blur-xl">
+              <svg viewBox="0 0 24 24" className="h-7 w-7 shrink-0" aria-hidden>
+                <circle cx="9.5" cy="8.5" r="3.2" fill="#3b82f6" />
+                <path d="M3 19.5c.6-3.4 3-5.2 6.5-5.2s5.9 1.8 6.5 5.2H3z" fill="#2563eb" />
+                <circle cx="16.8" cy="9.5" r="2.4" fill="#60a5fa" />
+                <path d="M14.8 19.5c.4-2.2 1.8-3.6 3.7-3.8 1.5.2 2.7 1.3 3 3.8h-6.7z" fill="#1d4ed8" />
+              </svg>
+              <div className="min-w-0">
+                <span className="block truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {tr("Friends Invited", "Приглашено")}
+                </span>
+                <p className="mt-0.5 tabular-nums text-xl font-extrabold leading-tight text-white">
+                  <AnimatedCounter value={totalRefer} duration={600} />
+                </p>
+              </div>
             </div>
 
-            <div className="relative overflow-hidden rounded-[24px] bg-white/12 p-4 text-center shadow-[0_14px_32px_rgba(0,0,0,0.28)] backdrop-blur-2xl">
-              <div
-                aria-hidden
-                className="pointer-events-none -z-10 absolute -bottom-6 left-1/2 h-24 w-24 -translate-x-1/2 rounded-full bg-[#34d399]/35 blur-2xl"
-              />
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/65">
-                {tr("Bonus Earned", "Заработано")}
-              </span>
-              <p className="mt-1 flex items-center justify-center gap-1 tabular-nums text-[22px] font-extrabold leading-none text-white">
-                <AnimatedCounter value={DEMO_REFERRAL_STATS.totalBonusUsdt} duration={750} decimals={2} />
-                <span className="text-xs font-bold text-white/80">USDT</span>
-              </p>
+            <div className="flex items-center gap-3 rounded-2xl border border-white/12 bg-[#0e1422]/82 px-3.5 py-3 shadow-[0_8px_24px_rgba(2,6,20,0.4)] backdrop-blur-xl">
+              <img src={usdtLogo} alt="USDT" className="h-8 w-8 shrink-0 object-contain" />
+              <div className="min-w-0">
+                <span className="block truncate text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {tr("Bonus Earned", "Заработано")}
+                </span>
+                <p className="mt-0.5 flex items-baseline gap-1 tabular-nums text-xl font-extrabold leading-tight text-white">
+                  <AnimatedCounter value={referralBonusUsdt} duration={750} decimals={2} />
+                  <span className="text-[11px] font-bold text-emerald-400">USDT</span>
+                </p>
+              </div>
             </div>
           </div>
 
-          {/* Invite Link Frosted Glass Card + 2nd-Image Style Clay Pill Buttons */}
-          <div className="relative overflow-hidden rounded-[26px] bg-white/12 p-4 shadow-[0_18px_40px_rgba(0,0,0,0.32)] backdrop-blur-2xl">
-            <div
-              aria-hidden
-              className="pointer-events-none -z-10 absolute -right-6 -top-6 h-32 w-32 rounded-full bg-[#8b5cf6]/30 blur-3xl"
-            />
+          {/* Your Invite Link Card */}
+          <div className="relative overflow-hidden rounded-2xl border border-white/12 bg-[#0e1422]/82 p-4 shadow-[0_12px_30px_rgba(2,6,20,0.45)] backdrop-blur-xl">
             <label
               htmlFor="referral-link"
-              className="text-[11px] font-semibold uppercase tracking-wider text-white/70"
+              className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-white"
             >
-              {tr("Your Invite Link", "Ваша ссылка")}
+              <svg viewBox="0 0 24 24" fill="none" className="h-4.5 w-4.5 shrink-0 text-[#2884ff]" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+              <span>{tr("Your Invite Link", "Ваша ссылка")}</span>
             </label>
 
-            <div className="mt-2 flex items-center gap-2 rounded-full bg-black/25 p-1.5 pl-4 backdrop-blur-md">
+            <div className="mt-3 flex items-center gap-2 rounded-2xl border border-white/10 bg-[#141a28]/90 p-1.5 pl-3.5">
               <input
                 id="referral-link"
                 type="text"
                 readOnly
                 value={refLink}
-                className="flex-1 select-all truncate bg-transparent text-xs font-mono font-semibold text-white/90 outline-none"
+                className="flex-1 select-all truncate bg-transparent text-xs font-medium text-slate-200 outline-none"
               />
 
-              {/* Copy Pill Button (Image 2 Clay Style) */}
+              {/* Copy Button */}
               <div className="relative shrink-0">
                 {particles.length > 0 && (
                   <div
                     key={burstKey}
                     className="pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center"
                   >
-                    <div className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold text-navy-950 shadow-md animate-[float-up-fade_1s_ease-out_forwards]">
+                    <div className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-emerald-400/40 bg-navy-950 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 shadow-md animate-[float-up-fade_1s_ease-out_forwards]">
                       {tr("Copied", "Скопировано")}
                     </div>
                   </div>
@@ -503,10 +568,10 @@ export default function EarnPage({
                 <button
                   type="button"
                   onClick={handleCopyLink}
-                  className={`flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-bold text-white transition-all duration-150 active:scale-[0.95] cursor-pointer ${
+                  className={`flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-bold text-white transition-all duration-150 active:scale-[0.95] cursor-pointer ${
                     copied
-                      ? "bg-gradient-to-b from-[#4ade80] via-[#22c55e] to-[#16a34a] shadow-[inset_0_3px_8px_rgba(255,255,255,0.45),inset_0_-3px_8px_rgba(21,128,61,0.4)]"
-                      : "bg-gradient-to-b from-[#5ad5ff] via-[#1cb0f6] to-[#1499dc] shadow-[inset_0_3px_8px_rgba(255,255,255,0.48),inset_0_-3px_8px_rgba(14,122,184,0.38)]"
+                      ? "bg-gradient-to-b from-[#22c55e] to-[#16a34a]"
+                      : "bg-gradient-to-b from-[#2f8bff] to-[#1468e8] hover:brightness-110"
                   }`}
                 >
                   {copied ? (
@@ -524,58 +589,72 @@ export default function EarnPage({
               </div>
             </div>
 
-            {/* Share CTA Pill Button (Image 2 3D Clay Pill Style) */}
+            {/* Share Invite Link CTA */}
             <button
               type="button"
               onClick={handleShareTelegram}
-              className="mt-3.5 flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-b from-[#a78bfa] via-[#8b5cf6] to-[#7c3aed] py-3.5 px-6 text-[15px] font-bold tracking-wide text-white shadow-[inset_0_4px_10px_rgba(255,255,255,0.45),inset_0_-4px_10px_rgba(109,40,217,0.45)] transition-all duration-150 hover:brightness-105 active:scale-[0.97] cursor-pointer"
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-[#2f8bff] to-[#1468e8] py-3 px-6 text-sm font-bold text-white shadow-[0_4px_14px_rgba(29,123,245,0.28)] transition-all duration-150 hover:brightness-110 active:scale-[0.97] cursor-pointer"
             >
-              <IconShare className="h-5 w-5" strokeWidth={2.3} />
+              <IconShare className="h-4.5 w-4.5" strokeWidth={2.3} />
               <span>{tr("Share Invite Link", "Поделиться ссылкой")}</span>
             </button>
           </div>
 
-          {/* Invited Friends Frosted List */}
-          <div className="relative overflow-hidden rounded-[26px] bg-white/10 p-4 shadow-[0_16px_36px_rgba(0,0,0,0.3)] backdrop-blur-2xl">
-            <div className="flex items-center justify-between pb-2.5">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-white/75">
-                {tr("Invited Friends", "Приглашённые")} ({DEMO_INVITED_FRIENDS.length})
-              </h4>
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold text-white">
+          {/* Invited Friends Card */}
+          <div className="relative overflow-hidden rounded-2xl border border-white/12 bg-[#0e1422]/82 shadow-[0_12px_30px_rgba(2,6,20,0.45)] backdrop-blur-xl">
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" aria-hidden>
+                  <circle cx="9.5" cy="8.5" r="3" fill="#3b82f6" />
+                  <path d="M3.5 19c.5-3.2 2.7-4.8 6-4.8s5.5 1.6 6 4.8h-12z" fill="#2563eb" />
+                  <circle cx="16.5" cy="9.5" r="2.2" fill="#60a5fa" />
+                  <path d="M14.8 19c.3-2 1.5-3.2 3.2-3.4 1.3.2 2.4 1.2 2.7 3.4h-5.9z" fill="#1d4ed8" />
+                </svg>
+                <h4 className="text-sm font-bold text-white">
+                  {tr("Invited Friends", "Приглашённые")} ({referrals.length})
+                </h4>
+              </div>
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-400">
                 +{REFERRAL_CONFIG.commissionRatePercent}% {tr("Deposit", "Депозит")}
               </span>
             </div>
 
-            <div className="divide-y divide-white/10">
-              {DEMO_INVITED_FRIENDS.map((friend) => (
-                <div
-                  key={friend.id}
-                  className="flex items-center justify-between py-2.5 first:pt-1 last:pb-0"
-                >
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={friend.avatar}
-                      alt={friend.name}
-                      className="h-9 w-9 rounded-full object-cover shadow-sm"
-                    />
-                    <div>
-                      <p className="text-xs font-bold text-white">{friend.name}</p>
-                      <p className="text-[10px] font-medium text-white/60">
-                        {friend.username} • {friend.joinedAt}
+            <div className="divide-y divide-white/8 px-4 py-1">
+              {referrals.length === 0 ? (
+                <div className="py-6 text-center text-xs font-medium text-slate-400">
+                  {tr("No invited friends yet. Share your link to earn!", "Пока нет приглашённых друзей. Поделитесь ссылкой!")}
+                </div>
+              ) : (
+                referrals.map((friend) => (
+                  <div
+                    key={friend.id}
+                    className="flex items-center justify-between py-2.5"
+                  >
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={friend.avatar || avatarPlaceholder}
+                        alt={friend.name}
+                        className="h-9 w-9 shrink-0 rounded-full object-cover"
+                      />
+                      <div>
+                        <p className="text-xs font-bold text-white">{friend.name}</p>
+                        <p className="text-[11px] font-medium text-slate-400">
+                          {friend.username} • {formatJoinDate(friend.createdAt)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <span className="tabular-nums text-xs font-bold text-emerald-400">
+                        +{friend.rewardEarned.toFixed(2)} USDT
+                      </span>
+                      <p className="text-[10px] font-semibold text-amber-400">
+                        +{friend.spinsAwarded} {tr("Spin", "Спин")} • +{friend.coinsAwarded} {tr("Coins", "Монет")}
                       </p>
                     </div>
                   </div>
-
-                  <div className="text-right">
-                    <span className="text-xs font-bold text-white">
-                      +{friend.rewardEarned.toFixed(2)} USDT
-                    </span>
-                    <p className="text-[10px] font-semibold text-gold-300">
-                      +1 {tr("Spin", "Спин")} • +{REFERRAL_CONFIG.coinsPerInvite} {tr("Coins", "Монет")}
-                    </p>
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>

@@ -34,11 +34,17 @@ const RELAY_COIN_CONFIG: Record<SupportedCoinId, RelayCoinConfig> = {
   },
 };
 
+export const RELAY_DEPOSIT_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+const DEPOSIT_SESSION_STORAGE_PREFIX = "cryptomine_relay_deposit_v1_";
+
 export interface RelayDepositResult {
   depositAddress: string;
   requestId?: string;
   checkEndpoint?: string;
   quotedAmountUsd: number;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface RelayStatusResult {
@@ -46,14 +52,80 @@ export interface RelayStatusResult {
   amountUsd?: number;
 }
 
+function getStorageKey(coinId: SupportedCoinId): string {
+  return `${DEPOSIT_SESSION_STORAGE_PREFIX}${coinId}`;
+}
+
 /**
- * Requests a live non-custodial deposit address from Relay.link /quote/v2
- * for the selected coin and network.
+ * Returns the currently active (unexpired) deposit session for a coin, or null if missing/expired.
+ */
+export function getActiveRelayDepositSession(coinId: SupportedCoinId): RelayDepositResult | null {
+  try {
+    const raw = window.localStorage.getItem(getStorageKey(coinId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RelayDepositResult>;
+    if (
+      typeof parsed?.depositAddress !== "string" ||
+      !parsed.depositAddress ||
+      typeof parsed?.expiresAt !== "number" ||
+      Date.now() >= parsed.expiresAt
+    ) {
+      window.localStorage.removeItem(getStorageKey(coinId));
+      return null;
+    }
+    return {
+      depositAddress: parsed.depositAddress,
+      requestId: parsed.requestId,
+      checkEndpoint: parsed.checkEndpoint,
+      quotedAmountUsd:
+        typeof parsed.quotedAmountUsd === "number" && parsed.quotedAmountUsd > 0
+          ? parsed.quotedAmountUsd
+          : 3,
+      createdAt: typeof parsed.createdAt === "number" ? parsed.createdAt : Date.now(),
+      expiresAt: parsed.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveRelayDepositSession(coinId: SupportedCoinId, session: RelayDepositResult): void {
+  try {
+    window.localStorage.setItem(getStorageKey(coinId), JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Removes the cached deposit address session for a coin (on expiry or completion).
+ */
+export function clearRelayDepositSession(coinId: SupportedCoinId): void {
+  try {
+    window.localStorage.removeItem(getStorageKey(coinId));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Returns an active 10-minute deposit address for the selected coin, or requests
+ * a fresh non-custodial deposit address from Relay.link /quote/v2 when expired/absent.
  */
 export async function fetchRelayDepositAddress(
   coinId: SupportedCoinId,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { forceNew?: boolean }
 ): Promise<RelayDepositResult> {
+  if (!options?.forceNew) {
+    const existing = getActiveRelayDepositSession(coinId);
+    if (existing) {
+      return existing;
+    }
+  } else {
+    clearRelayDepositSession(coinId);
+  }
+
   const cfg = RELAY_COIN_CONFIG[coinId];
 
   const response = await fetch(RELAY_QUOTE_URL, {
@@ -94,21 +166,33 @@ export async function fetchRelayDepositAddress(
   const parsedUsd = parseFloat(data?.details?.currencyOut?.amountUsd ?? "");
   const quotedAmountUsd = Number.isFinite(parsedUsd) && parsedUsd > 0 ? parsedUsd : 3;
 
-  return {
+  const createdAt = Date.now();
+  const result: RelayDepositResult = {
     depositAddress,
     requestId: data?.requestId,
     checkEndpoint,
     quotedAmountUsd,
+    createdAt,
+    expiresAt: createdAt + RELAY_DEPOSIT_TTL_MS,
   };
+
+  saveRelayDepositSession(coinId, result);
+  return result;
 }
 
 /**
  * Polls Relay.link intent status for a pending deposit address.
+ * Immediately stops without sending any network request once expiresAt has passed.
  */
 export async function checkRelayDepositStatus(
   checkEndpoint: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  expiresAt?: number
 ): Promise<RelayStatusResult> {
+  if (typeof expiresAt === "number" && Date.now() >= expiresAt) {
+    return { status: "expired" };
+  }
+
   const url = checkEndpoint.startsWith("http")
     ? checkEndpoint
     : `https://api.relay.link${checkEndpoint}`;
