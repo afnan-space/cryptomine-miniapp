@@ -22,8 +22,8 @@ export default function BalanceCard({
   const formattedBalance = formatUsdt(balanceUsdt, 5);
 
   return (
-    <section className="relative z-20 mx-3 mt-2">
-      <div className="card-glass px-4 pb-3.5 pt-3.5">
+    <section className="relative z-20 mx-3 mt-1">
+      <div className="card-glass px-4 pb-3 pt-3">
         <div className="flex items-center justify-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)] animate-pulse" />
           <p className="text-center text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
@@ -59,7 +59,7 @@ export default function BalanceCard({
           {tr("Mining", "Майнинг")} +{formatUsdt(miningPerSecond, 5)} USDT/{tr("perday", "день")}
         </p>
 
-        <button type="button" className="btn-gold mt-3" onClick={onMine}>
+        <button type="button" className="btn-gold mt-2.5" onClick={onMine}>
           <IconPickaxe className="h-5 w-5" strokeWidth={2.2} />
           {tr("Mine Now", "Майнить")}
         </button>

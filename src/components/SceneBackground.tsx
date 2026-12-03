@@ -13,7 +13,7 @@ export default function SceneBackground() {
       <AutoVideo
         src={caveLoop}
         poster={caveBackground}
-        className="h-full w-full object-cover"
+        className="h-full w-full origin-top scale-[1.16] -translate-y-[12%] object-cover"
       />
       {/* top stays clear — video visible from the very top of the screen; only a
           faint edge tint, and a dark gradient at the bottom keeps cards readable */}

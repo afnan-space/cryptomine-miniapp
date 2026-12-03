@@ -261,7 +261,7 @@ export default function HomePage() {
             background video gets the whole top of the screen */}
         {/* clearance for the tile navbar (tiles ~min(14.5vw,56px) + strip padding) */}
         {activeTab === "home" ? (
-          <main className="flex flex-1 flex-col justify-end pb-[calc(min(14.5vw,3.5rem)+1.4rem+env(safe-area-inset-bottom,0px))]">
+          <main className="flex flex-1 flex-col justify-end pb-[calc(min(14.5vw,3.5rem)+0.85rem+env(safe-area-inset-bottom,0px))]">
             <BalanceCard
               onMine={handleMine}
               balanceUsdt={minedUsdt}
