@@ -84,7 +84,7 @@ export const STARTER_PLAN = {
   durationDays: 20,
 };
 
-export const COIN_DAILY_RATE = 0.0002; // 0.02% per day (1 Coin = $1 -> 10 Coins = $0.002/day)
+export const COIN_DAILY_RATE = 0.00005; // 0.005% per day (1 Coin = $1 -> 10 Coins = $0.0005/day)
 
 let initPromise = null;
 

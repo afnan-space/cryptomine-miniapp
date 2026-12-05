@@ -157,7 +157,7 @@ export default function HomePage() {
   ]);
 
   // Total daily yield (USD/day) & per-second rate:
-  // 0.01$/day starter plan (20 days) + 0.02% of coins (10 coins = +0.002$/day) + owned miners
+  // 0.01$/day starter plan (20 days) + 0.005% of coins (10 coins = +0.0005$/day) + owned miners
   const starterActive =
     miningStarted && (!starterExpiresAt || Date.now() < new Date(starterExpiresAt).getTime());
   const paidMinersDaily = Object.entries(ownedLevels).reduce((total, [id, lvl]) => {
@@ -165,7 +165,7 @@ export default function HomePage() {
     const machine = MINERS.find((m) => m.id === id);
     return total + (machine ? machine.dailyYield * lvl : 0);
   }, 0);
-  const coinBonusDaily = miningStarted || paidMinersDaily > 0 ? coins * 0.0002 : 0;
+  const coinBonusDaily = miningStarted || paidMinersDaily > 0 ? coins * 0.00005 : 0;
   const dailyYieldUsd =
     Math.round(((starterActive ? 0.01 : 0) + coinBonusDaily + paidMinersDaily) * 100000) / 100000;
 

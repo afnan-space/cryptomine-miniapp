@@ -343,8 +343,8 @@ export default function WalletPage({
             </p>
             <span className="text-[11px] font-bold text-amber-300">
               {coins > 0
-                ? `= 0.02% (+$${(coins * 0.0002).toFixed(3)}/d)`
-                : "= 0.02% / day"}
+                ? `= 0.005% (+$${(coins * 0.00005).toFixed(4)}/d)`
+                : "= 0.005% / day"}
             </span>
           </div>
         </div>

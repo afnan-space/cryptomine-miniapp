@@ -60,7 +60,7 @@ function BalanceCardInner({
 
   const formattedBalance = formatUsdt(liveBalance, 8);
   const displayDaily = miningStarted ? dailyYieldUsd : 0;
-  const previewStartDaily = 0.01 + coins * 0.0002;
+  const previewStartDaily = 0.01 + coins * 0.00005;
   const canClaim = liveBalance >= MIN_CLAIM_USDT;
 
   return (
@@ -106,8 +106,8 @@ function BalanceCardInner({
 
         <p className="mt-1.5 text-center text-[11px] font-semibold text-emerald-400/90 tabular-nums">
           {miningStarted
-            ? `${tr("Mining", "Майнинг")} +${formatUsdt(displayDaily, 3)} USDT/${tr("day", "день")}`
-            : `${tr("Mining", "Майнинг")} +${formatUsdt(previewStartDaily, 3)}$ / ${tr("Day • Free 20-Day Plan", "день • План на 20 дней")}`}
+            ? `${tr("Mining", "Майнинг")} +${formatUsdt(displayDaily, 4)} USDT/${tr("day", "день")}`
+            : `${tr("Mining", "Майнинг")} +${formatUsdt(previewStartDaily, 4)}$ / ${tr("Day • Free 20-Day Plan", "день • План на 20 дней")}`}
         </p>
 
         {!miningStarted ? (

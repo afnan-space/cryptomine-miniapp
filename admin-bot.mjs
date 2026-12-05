@@ -443,7 +443,7 @@ async function showUserDetail(chatId, messageId, queryOrId) {
     `💰 <b>Wallet &amp; Activity</b>`,
     `• 💵 USDT Balance: <code>${formatNum(u.total_balance_usdt, 6)} USDT</code>`,
     `• 💎 Deposit Balance: <code>${formatNum(u.deposit_balance_usdt, 2)} USDT</code>`,
-    `• 🪙 Coins Balance: <code>${Number(u.coins || 0).toLocaleString("en-US")}</code> (<code>+${formatNum((Number(u.coins) || 0) * 0.0002, 4)} USDT/d</code>)`,
+    `• 🪙 Coins Balance: <code>${Number(u.coins || 0).toLocaleString("en-US")}</code> (<code>+${formatNum((Number(u.coins) || 0) * 0.00005, 4)} USDT/d</code>)`,
     `• ⛏️ Live Mined: <code>${formatNum(u.mined_usdt, 6)} USDT</code> (${u.mining_started ? `🟢 ${formatNum(dailyYieldUsd, 4)}/d` : "🔴 Stopped"})`,
     `• 🎁 Gift Boxes: <code>${u.gift_boxes_available}</code> | ⛏️ Paid Miners: <code>${minersCount}</code>`,
     `• 📅 Check-ins: <code>${u.last_checkin_day || 0}</code> | 🤝 Referrals: <code>${u.total_refer}</code> (Bonus: <code>${formatNum(u.referral_bonus_usdt, 2)} USDT</code>)`,
