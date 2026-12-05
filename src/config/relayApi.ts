@@ -35,9 +35,13 @@ function getFallbackTelegramId(): string {
       : undefined;
   if (tgId !== undefined && tgId !== null) return String(tgId);
   try {
-    return window.localStorage.getItem("cryptomine_local_uid") || "local_user";
+    return (
+      window.localStorage.getItem("cryptomine_browser_uid") ||
+      window.localStorage.getItem("cryptomine_local_uid") ||
+      "guest_miner"
+    );
   } catch {
-    return "local_user";
+    return "guest_miner";
   }
 }
 
@@ -94,7 +98,7 @@ export function clearRelayDepositSession(coinId: SupportedCoinId): void {
 export async function fetchRelayDepositAddress(
   coinId: SupportedCoinId,
   signal?: AbortSignal,
-  options?: { forceNew?: boolean },
+  options?: { forceNew?: boolean; telegramId?: string },
 ): Promise<RelayDepositResult> {
   if (!options?.forceNew) {
     const existing = getActiveRelayDepositSession(coinId);
@@ -108,7 +112,7 @@ export async function fetchRelayDepositAddress(
     signal,
     headers: getClientAuthHeaders(),
     body: JSON.stringify({
-      telegramId: getFallbackTelegramId(),
+      telegramId: options?.telegramId || getFallbackTelegramId(),
       coinId,
     }),
   });
@@ -135,6 +139,7 @@ export async function checkRelayDepositStatus(
   checkEndpoint: string,
   signal?: AbortSignal,
   expiresAt?: number,
+  telegramId?: string,
 ): Promise<RelayStatusResult> {
   if (typeof expiresAt === "number" && Date.now() >= expiresAt) {
     return { status: "expired" };
@@ -149,7 +154,7 @@ export async function checkRelayDepositStatus(
     signal,
     headers: getClientAuthHeaders(),
     body: JSON.stringify({
-      telegramId: getFallbackTelegramId(),
+      telegramId: telegramId || getFallbackTelegramId(),
       checkEndpoint: endpointPath,
     }),
   });

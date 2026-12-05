@@ -199,3 +199,51 @@ export async function sendUserWithdrawalReceipt({
     return false;
   }
 }
+
+/**
+ * Notifies the user via Telegram bot immediately when a manual withdrawal
+ * is submitted and awaiting admin approval.
+ */
+export async function sendUserWithdrawalProcessing({
+  telegramId,
+  amountUsdt,
+  coinSymbol = "USDT",
+  network = "BEP20",
+  address = "-",
+  txId = null,
+}) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const uid = String(telegramId || "").trim();
+  if (!token || !/^\d+$/.test(uid)) return false;
+
+  const amtText = formatReceiptAmount(amountUsdt, coinSymbol);
+  const text = [
+    `⏳ <b>WITHDRAWAL REQUEST PROCESSING</b>`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    ``,
+    `Your withdrawal request is currently processing. You will receive your payment receipt as soon as it is approved.`,
+    ``,
+    `💰 <b>Amount:</b> <code>${escapeXml(amtText)}</code>`,
+    `🌐 <b>Network:</b> ${escapeXml(coinSymbol)} (${escapeXml(network)})`,
+    `💳 <b>Address:</b>`,
+    `<code>${escapeXml(address || "-")}</code>`,
+    ...(txId ? [`🆔 <b>Request ID:</b> <code>tx_${escapeXml(txId)}</code>`] : []),
+  ].join("\n");
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: uid,
+        text,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      }),
+    });
+    const data = await res.json();
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  }
+}

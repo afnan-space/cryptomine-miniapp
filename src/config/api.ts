@@ -1,3 +1,11 @@
+export interface BoxReward {
+  rewardType: "usdt" | "coins";
+  rewardUsd: number;
+  rewardCoins: number;
+}
+
+export type OpenedBoxEntry = number | BoxReward;
+
 export interface DbUserProfile {
   telegramId: string;
   username: string | null;
@@ -13,7 +21,7 @@ export interface DbUserProfile {
   miningCycleEndsAt: string | null;
   coins: number;
   giftBoxesAvailable: number;
-  openedBoxes: Record<string, number>;
+  openedBoxes: Record<string, OpenedBoxEntry>;
   ownedMiners: Record<string, number>;
   referCode: string;
   referredBy: string | null;
@@ -21,6 +29,9 @@ export interface DbUserProfile {
   referralBonusUsdt: number;
   totalWithdrawnUsdt: number;
   hasDeposited: boolean;
+  isPremium?: boolean;
+  boxesOpenedCount?: number;
+  dailyBoxesOpened?: number;
 }
 
 export interface DbTransactionItem {
@@ -93,6 +104,7 @@ export function syncUserState(payload: {
   firstName?: string | null;
   photoUrl?: string | null;
   startParam?: string | null;
+  isPremium?: boolean;
 }): Promise<HydratedUserState> {
   return postApi<HydratedUserState>("/api/user/sync", payload);
 }
@@ -117,7 +129,12 @@ export function buyMinerApi(
 export function openBoxApi(
   telegramId: string,
   boxId: string,
-): Promise<{ rewardUsd: number; state: HydratedUserState }> {
+): Promise<{
+  rewardType: "usdt" | "coins";
+  rewardUsd: number;
+  rewardCoins: number;
+  state: HydratedUserState;
+}> {
   return postApi("/api/boxes/open", { telegramId, boxId });
 }
 
@@ -141,6 +158,7 @@ export function submitWithdrawApi(payload: {
   coinSymbol: string;
   network: string;
   address: string;
+  amount: number;
   minWithdraw: number;
 }): Promise<{ amount: number; state: HydratedUserState }> {
   return postApi("/api/wallet/withdraw", payload);
@@ -177,4 +195,23 @@ export function markAllNotificationsReadApi(
   telegramId: string,
 ): Promise<{ state: HydratedUserState }> {
   return postApi("/api/notifications/read-all", { telegramId });
+}
+
+export interface LivePayoutItem {
+  id: string;
+  userMasked: string;
+  addressMasked: string;
+  amountUsdt: number;
+  coinSymbol: string;
+  network: string;
+  txHash: string | null;
+  bscScanUrl: string | null;
+  createdAt: string;
+}
+
+export async function fetchLivePayoutsApi(): Promise<LivePayoutItem[]> {
+  const res = await fetch("/api/payouts/live");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return [];
+  return Array.isArray(data?.payouts) ? (data.payouts as LivePayoutItem[]) : [];
 }

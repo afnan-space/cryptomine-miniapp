@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import lottie, { type AnimationItem } from "lottie-web";
 import { IconChevronRight, IconReferral } from "../components/icons";
+import type { BoxReward, OpenedBoxEntry } from "../config/api";
 import { formatUsdt } from "../config/appData";
 import { useLang } from "../i18n/LanguageContext";
 import giftAnimationData from "../assets/gift.json";
@@ -44,8 +45,8 @@ const BOX_INSTRUCTIONS: { en: string; ru: string }[] = [
     ru: "Откройте Доход → Рефералы, скопируйте ссылку и поделитесь ей.",
   },
   {
-    en: "Each box unlocks an instant reward up to 0.10 USDT.",
-    ru: "Каждый бокс даёт мгновенную награду до 0.10 USDT.",
+    en: "Each box unlocks instant USDT or Coin mining rewards!",
+    ru: "Каждый бокс даёт мгновенные награды в USDT или монетах!",
   },
   {
     en: "Earn an 8% USDT commission on your referrals' 3$+ deposits.",
@@ -109,8 +110,17 @@ function VectorParticle({ spark }: { spark: VectorSpark }) {
   );
 }
 
+function normalizeBoxReward(entry: OpenedBoxEntry | undefined): BoxReward | null {
+  if (entry === undefined || entry === null) return null;
+  if (typeof entry === "number") {
+    return { rewardType: "usdt", rewardUsd: entry, rewardCoins: 0 };
+  }
+  return entry;
+}
+
 export default function TasksPage({
   boxesAvailable,
+  dailyBoxesOpened = 0,
   openedBoxes,
   onOpenBox,
   onResetBoxes,
@@ -119,8 +129,9 @@ export default function TasksPage({
   onBack,
 }: {
   boxesAvailable: number;
-  openedBoxes: Record<string, number>;
-  onOpenBox: (boxId: string) => Promise<number | void> | void;
+  dailyBoxesOpened?: number;
+  openedBoxes: Record<string, OpenedBoxEntry>;
+  onOpenBox: (boxId: string) => Promise<BoxReward | number | void> | void;
   onResetBoxes: () => void;
   onGoToRefer: () => void;
   onNotify?: (msg: string) => void;
@@ -128,6 +139,7 @@ export default function TasksPage({
 }) {
   const { tr } = useLang();
   const [isOpening, setIsOpening] = useState(false);
+  const [limitBannerShown, setLimitBannerShown] = useState(false);
   const [sparks, setSparks] = useState<VectorSpark[]>([]);
   const timersRef = useRef<number[]>([]);
   const lottieContainerRef = useRef<HTMLDivElement | null>(null);
@@ -159,11 +171,16 @@ export default function TasksPage({
     };
   }, []);
 
-  const rewardUsd = openedBoxes["main-box"] ?? null;
-  const isOpened = rewardUsd !== null;
+  const boxReward = normalizeBoxReward(openedBoxes["main-box"]);
+  const isOpened = boxReward !== null;
+  const isDailyLimitReached = limitBannerShown || dailyBoxesOpened >= 10;
 
   const handleOpen = () => {
     if (isOpening || isOpened) return;
+    if (isDailyLimitReached) {
+      setLimitBannerShown(true);
+      return;
+    }
     if (boxesAvailable <= 0) {
       onNotify?.("No gift boxes left! Refer a friend to get +1 box.");
       return;
@@ -198,7 +215,12 @@ export default function TasksPage({
         }, 1100);
         timersRef.current.push(clearTimer);
       } catch (err: unknown) {
-        onNotify?.(err instanceof Error ? err.message : "Failed to open Gift Box");
+        const msg = err instanceof Error ? err.message : "Failed to open Gift Box";
+        if (msg.includes("Daily Limit")) {
+          setLimitBannerShown(true);
+        } else {
+          onNotify?.(msg);
+        }
       } finally {
         setIsOpening(false);
       }
@@ -208,6 +230,10 @@ export default function TasksPage({
   };
 
   const handleReset = () => {
+    if (isDailyLimitReached) {
+      setLimitBannerShown(true);
+      return;
+    }
     onResetBoxes();
   };
 
@@ -231,6 +257,18 @@ export default function TasksPage({
         {/* Spacer to keep title centered */}
         <div className="h-10 w-10" aria-hidden />
       </div>
+
+      {/* Full-color top banner shown ONLY after reaching the 10/day gift box limit */}
+      {isDailyLimitReached && (
+        <div
+          role="status"
+          className="rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-2.5 text-center shadow-[0_8px_22px_rgba(245,158,11,0.42)]"
+        >
+          <p className="text-xs font-black uppercase tracking-wide text-white">
+            {tr("Daily Gift 10 Open Limit", "Дневной лимит: 10 открытий")}
+          </p>
+        </div>
+      )}
 
       {/* Centered Hero Lottie Gift Box (no glow underneath) */}
       <div className="relative flex flex-col items-center justify-center pt-1">
@@ -277,26 +315,34 @@ export default function TasksPage({
           </button>
 
           {/* Clean iOS Frosted Glass Reward Box */}
-          {isOpened && rewardUsd !== null && (
+          {isOpened && boxReward !== null && (
             <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center animate-[gift-reward-pop_0.45s_cubic-bezier(0.34,1.56,0.64,1)_both]">
               <div className="flex min-w-[210px] flex-col items-center gap-2 rounded-[28px] bg-white/15 px-7 py-6 text-center shadow-[0_24px_48px_rgba(0,0,0,0.35)] backdrop-blur-2xl">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/75">
                   {tr("Reward Claimed", "Награда получена")}
                 </span>
-                <span className="tabular-nums text-[32px] font-bold leading-none tracking-tight text-white">
-                  +{formatUsdt(rewardUsd)} USDT
-                </span>
+                {boxReward.rewardType === "coins" ? (
+                  <span className="tabular-nums text-[32px] font-bold leading-none tracking-tight text-amber-300">
+                    +{boxReward.rewardCoins} {tr("Coins", "Монет")}
+                  </span>
+                ) : (
+                  <span className="tabular-nums text-[32px] font-bold leading-none tracking-tight text-white">
+                    +{formatUsdt(boxReward.rewardUsd)} USDT
+                  </span>
+                )}
               </div>
             </div>
           )}
         </div>
 
         <p className="mt-2 text-center text-xs font-semibold tracking-wide text-white/85">
-          {isOpened
-            ? `${tr("Added", "Зачислено")} +${formatUsdt(rewardUsd)} USDT ${tr("to your balance", "на ваш баланс")}`
+          {isOpened && boxReward
+            ? boxReward.rewardType === "coins"
+              ? `${tr("Added", "Зачислено")} +${boxReward.rewardCoins} ${tr("Coins to boost your mining", "монет для ускорения майнинга")}`
+              : `${tr("Added", "Зачислено")} +${formatUsdt(boxReward.rewardUsd)} USDT ${tr("to your balance", "на ваш баланс")}`
             : isOpening
             ? tr("Opening...", "Открываем...")
-            : tr("Tap Open to win up to 0.10 USDT", "Нажмите Открыть, чтобы выиграть до 0.10 USDT")}
+            : tr("Tap Open to win USDT & Coins", "Нажмите Открыть, чтобы выиграть USDT и монеты")}
         </p>
 
         {/* Centered Open / Open Again Pill Button */}

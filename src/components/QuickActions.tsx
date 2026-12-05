@@ -1,3 +1,4 @@
+import { memo } from "react";
 import actionDeposit from "../assets/action-deposit.webp";
 import actionReferral from "../assets/action-referral.webp";
 import actionTasks from "../assets/action-tasks.webp";
@@ -23,7 +24,7 @@ export const QUICK_ACTIONS: QuickAction[] = [
   { id: "referral", label: "Referral", labelRu: "Рефералы", img: actionReferral, glow: "from-violet-400/75" },
 ];
 
-export default function QuickActions({
+function QuickActionsInner({
   onAction,
 }: {
   onAction: (id: string, label: string) => void;
@@ -54,6 +55,7 @@ export default function QuickActions({
               <img
                 src={img}
                 alt=""
+                decoding="async"
                 draggable={false}
                 className="relative h-14 w-14 select-none object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)] transition-transform duration-150 group-hover:-translate-y-0.5 group-active:scale-95"
               />
@@ -68,3 +70,6 @@ export default function QuickActions({
     </nav>
   );
 }
+
+const QuickActions = memo(QuickActionsInner);
+export default QuickActions;

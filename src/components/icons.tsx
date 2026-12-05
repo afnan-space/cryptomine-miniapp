@@ -34,6 +34,30 @@ export function IconBell(props: IconProps) {
   );
 }
 
+export function IconSupport(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4 13a8 8 0 0 1 16 0" />
+      <rect x="2.5" y="13" width="3.5" height="5.5" rx="1.5" />
+      <rect x="18" y="13" width="3.5" height="5.5" rx="1.5" />
+      <path d="M18 18.5a3.5 3.5 0 0 1-3.5 3.5H12" />
+      <circle cx="11.5" cy="22" r="0.8" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconGift(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.5" y="8" width="17" height="4" rx="1.2" />
+      <path d="M5 12v7.5A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V12" />
+      <path d="M12 8v13" />
+      <path d="M12 8H8.5a2.2 2.2 0 1 1 0-4.4C10.7 3.6 12 8 12 8Z" />
+      <path d="M12 8h3.5a2.2 2.2 0 1 0 0-4.4C13.3 3.6 12 8 12 8Z" />
+    </svg>
+  );
+}
+
 export function IconPickaxe(props: IconProps) {
   return (
     <svg {...base(props)}>

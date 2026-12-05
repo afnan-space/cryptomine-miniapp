@@ -1,20 +1,25 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 
 /**
- * <video> that reliably autoplays muted+looping (some WebViews ignore the
- * React `muted` prop, so it is also set imperatively on the element).
- * A short retry covers renderers that accept play() but stall on the
- * first frames (e.g. after heavy media churn in embedded webviews).
+ * Hardware-composited looping <video> hardened for Telegram iOS/Android WebView:
+ * - Never swaps `src` mid-playback (avoids range-reset stalls and double downloads).
+ * - Supports primary MP4 (H.264) + WebM fallback via <source> elements.
+ * - Auto-pauses when off-tab (`active={false}`) and auto-resumes on return,
+ *   visibility change, stalled/pause events, or first user touch if blocked.
  */
-export default function AutoVideo({
+function AutoVideoInner({
   src,
+  fallbackSrc,
   className,
   poster,
+  active = true,
   onReady,
 }: {
   src: string;
+  fallbackSrc?: string;
   className?: string;
   poster?: string;
+  active?: boolean;
   onReady?: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -27,33 +32,77 @@ export default function AutoVideo({
 
     let cancelled = false;
     const tryPlay = () => {
-      const p = video.play();
-      if (p) p.catch(() => undefined);
+      if (cancelled || !ref.current || !active) return;
+      if (document.visibilityState === "hidden") return;
+      const v = ref.current;
+      if (v.ended) {
+        try {
+          v.currentTime = 0;
+        } catch {
+          // ignore seek errors before metadata loads
+        }
+      }
+      if (v.paused) {
+        const p = v.play();
+        if (p) p.catch(() => undefined);
+      }
     };
 
+    if (!active) {
+      if (!video.paused) video.pause();
+      return () => {
+        cancelled = true;
+      };
+    }
+
     tryPlay();
-    const retry = setTimeout(() => {
-      if (!cancelled && video.paused) tryPlay();
-    }, 500);
-    const retry2 = setTimeout(() => {
-      if (!cancelled && video.paused) tryPlay();
-    }, 1400);
+    const watchdog = window.setInterval(tryPlay, 2000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") tryPlay();
+    };
+    const onResumeEvent = () => tryPlay();
+
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pageshow", onResumeEvent);
+    window.addEventListener("focus", onResumeEvent);
+    window.addEventListener("pointerdown", onResumeEvent, { passive: true, once: true });
 
     return () => {
       cancelled = true;
-      clearTimeout(retry);
-      clearTimeout(retry2);
+      window.clearInterval(watchdog);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pageshow", onResumeEvent);
+      window.removeEventListener("focus", onResumeEvent);
+      window.removeEventListener("pointerdown", onResumeEvent);
     };
-  }, []);
+  }, [src, fallbackSrc, active]);
+
+  const handleResume = () => {
+    const video = ref.current;
+    if (!video || !active || document.visibilityState === "hidden") return;
+    if (video.ended) {
+      try {
+        video.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+    if (video.paused) video.play().catch(() => undefined);
+  };
 
   return (
     <video
       ref={ref}
-      src={src}
       poster={poster}
       onPlaying={onReady}
       onCanPlay={onReady}
-      className={className}
+      onLoadedData={onReady}
+      onPause={handleResume}
+      onEnded={handleResume}
+      onStalled={handleResume}
+      onWaiting={handleResume}
+      style={{ transform: "translateZ(0)", backfaceVisibility: "hidden" }}
+      className={`will-change-transform ${className || ""}`}
       autoPlay
       muted
       loop
@@ -61,6 +110,17 @@ export default function AutoVideo({
       preload="auto"
       disablePictureInPicture
       aria-hidden
-    />
+    >
+      <source src={src} type={src.endsWith(".mp4") ? "video/mp4" : "video/webm"} />
+      {fallbackSrc && (
+        <source
+          src={fallbackSrc}
+          type={fallbackSrc.endsWith(".mp4") ? "video/mp4" : "video/webm"}
+        />
+      )}
+    </video>
   );
 }
+
+const AutoVideo = memo(AutoVideoInner);
+export default AutoVideo;

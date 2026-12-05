@@ -1,3 +1,4 @@
+import { memo } from "react";
 import upgradeBanner from "../assets/upgrade-banner.webp";
 
 /**
@@ -5,7 +6,7 @@ import upgradeBanner from "../assets/upgrade-banner.webp";
  * The supplied artwork already contains the title, subtitle and decorations;
  * the component just displays it full-width and keeps it clickable.
  */
-export default function UpgradeBanner({ onClick }: { onClick: () => void }) {
+function UpgradeBannerInner({ onClick }: { onClick: () => void }) {
   return (
     <section className="mt-1.5 px-3">
       <button
@@ -17,6 +18,7 @@ export default function UpgradeBanner({ onClick }: { onClick: () => void }) {
         <img
           src={upgradeBanner}
           alt=""
+          decoding="async"
           className="h-auto w-full select-none object-contain drop-shadow-[0_10px_30px_rgba(123,77,255,0.45)]"
           draggable={false}
         />
@@ -24,3 +26,6 @@ export default function UpgradeBanner({ onClick }: { onClick: () => void }) {
     </section>
   );
 }
+
+const UpgradeBanner = memo(UpgradeBannerInner);
+export default UpgradeBanner;

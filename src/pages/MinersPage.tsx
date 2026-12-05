@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import AutoVideo from "../components/AutoVideo";
-import { IconBuy, IconCheck, IconChevronRight } from "../components/icons";
+import { IconBolt, IconBuy, IconCheck, IconChevronRight } from "../components/icons";
 import { MINERS, formatDollar } from "../config/miners";
 import { useLang } from "../i18n/LanguageContext";
 import usdtLogo from "../assets/usdt-logo.png";
@@ -43,7 +42,6 @@ export default function MinersPage({
   const [activeIndex, setActiveIndex] = useState(initialIndex);
   const [celebrationParticles, setCelebrationParticles] = useState<BurstParticle[]>([]);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
-  const [isPlayingVideo, setIsPlayingVideo] = useState(false);
 
   // Swipe / Drag handling
   const touchStartX = useRef<number | null>(null);
@@ -58,12 +56,10 @@ export default function MinersPage({
 
   // Move carousel to next/prev
   const handleNext = () => {
-    setIsPlayingVideo(false);
     setActiveIndex((prev) => (prev + 1) % totalMiners);
   };
 
   const handlePrev = () => {
-    setIsPlayingVideo(false);
     setActiveIndex((prev) => (prev - 1 + totalMiners) % totalMiners);
   };
 
@@ -255,30 +251,22 @@ export default function MinersPage({
             return (
               <div
                 key={machine.id}
-                role="button"
-                tabIndex={0}
+                role={!isCenter ? "button" : undefined}
+                tabIndex={!isCenter ? 0 : undefined}
                 onClick={() => {
                   if (!isCenter) {
-                    setIsPlayingVideo(false);
                     setActiveIndex(idx);
-                  } else {
-                    setIsPlayingVideo((prev) => !prev);
                   }
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
+                  if (!isCenter && (e.key === "Enter" || e.key === " ")) {
                     e.preventDefault();
-                    if (!isCenter) {
-                      setIsPlayingVideo(false);
-                      setActiveIndex(idx);
-                    } else {
-                      setIsPlayingVideo((prev) => !prev);
-                    }
+                    setActiveIndex(idx);
                   }
                 }}
                 className={`absolute top-2 left-1/2 -ml-[98px] h-[270px] w-[196px] rounded-3xl p-2.5 flex flex-col justify-between overflow-hidden transition-all duration-[420ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] ${
                   isCenter
-                    ? "cursor-pointer border border-white/30 border-b-[6px] border-b-[#050814] shadow-[0_22px_40px_rgba(0,0,0,0.85),inset_0_2px_0_rgba(255,255,255,0.35),inset_0_-2px_6px_rgba(255,255,255,0.14)]"
+                    ? "border border-white/30 border-b-[6px] border-b-[#050814] shadow-[0_22px_40px_rgba(0,0,0,0.85),inset_0_2px_0_rgba(255,255,255,0.35),inset_0_-2px_6px_rgba(255,255,255,0.14)]"
                     : "cursor-pointer border border-white/15 border-b-[4px] border-b-[#050814] shadow-[0_12px_26px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.18)] hover:border-white/30"
                 }`}
                 style={{
@@ -319,35 +307,23 @@ export default function MinersPage({
                   )}
                 </div>
 
-                {/* Center Rig Artwork or Live Video */}
+                {/* Center Rig Artwork */}
                 <div className="relative z-10 flex flex-1 w-full items-center justify-center my-1.5 overflow-hidden rounded-2xl min-h-[145px]">
                   <div
                     className="absolute inset-0 rounded-full blur-2xl opacity-60 pointer-events-none"
                     style={{ background: machine.accent }}
                   />
-                  {isCenter ? (
-                    isPlayingVideo ? (
-                      <AutoVideo
-                        src={machine.video}
-                        poster={`/assets/miner-images/${machine.id}.webp`}
-                        className="relative h-full w-full object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.85)] z-10"
-                      />
-                    ) : (
-                      <img
-                        src={`/assets/miner-images/${machine.id}.webp`}
-                        alt={machine.name}
-                        draggable={false}
-                        className="h-full w-full object-cover rounded-2xl drop-shadow-[0_10px_20px_rgba(0,0,0,0.7)] transition-transform duration-300 hover:scale-105"
-                      />
-                    )
-                  ) : (
-                    <img
-                      src={`/assets/miner-images/${machine.id}.webp`}
-                      alt={machine.name}
-                      draggable={false}
-                      className="h-full w-full object-cover rounded-2xl drop-shadow-[0_8px_16px_rgba(0,0,0,0.6)]"
-                    />
-                  )}
+                  <img
+                    src={`/assets/miner-images/${machine.id}.webp`}
+                    alt={machine.name}
+                    decoding="async"
+                    draggable={false}
+                    className={`h-full w-full object-cover rounded-2xl ${
+                      isCenter
+                        ? "drop-shadow-[0_10px_20px_rgba(0,0,0,0.7)]"
+                        : "drop-shadow-[0_8px_16px_rgba(0,0,0,0.6)]"
+                    }`}
+                  />
                 </div>
 
                 {/* Bottom Card Row: Rig Name, Rate & Daily Yield */}
@@ -356,9 +332,12 @@ export default function MinersPage({
                     {machine.name}
                   </p>
                   <div className="mt-0.5 flex items-center justify-center gap-1.5">
-                    <span className="text-xs font-black text-amber-400">
-                      ⚡ {formatDollar(machine.dailyYield * Math.max(machineLevel, 1))}{" "}
-                      {tr("Per Day", "в день")}
+                    <span className="inline-flex items-center justify-center gap-1 text-xs font-black text-amber-400">
+                      <IconBolt className="h-3.5 w-3.5 shrink-0 text-white" strokeWidth={2.1} />
+                      <span>
+                        {formatDollar(machine.dailyYield * Math.max(machineLevel, 1))}{" "}
+                        {tr("Per Day", "в день")}
+                      </span>
                     </span>
                   </div>
                 </div>
@@ -377,7 +356,6 @@ export default function MinersPage({
               key={m.id}
               type="button"
               onClick={() => {
-                setIsPlayingVideo(false);
                 setActiveIndex(idx);
               }}
               aria-label={`Select ${m.name}`}

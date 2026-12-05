@@ -31,14 +31,14 @@ const WELCOME_MARKUP = {
   ],
 };
 
-// Preload banner once into memory; after first upload Telegram returns a reusable file_id (~10x faster JSON sends)
-let bannerBuffer = null;
+// Preload welcome video once into memory; after first upload Telegram returns a reusable file_id (~10x faster JSON sends)
+let welcomeVideoBuffer = null;
 try {
-  bannerBuffer = readFileSync(resolve("src/assets/upgrade-banner.webp"));
+  welcomeVideoBuffer = readFileSync(resolve("src/assets/bot-welcome.mp4"));
 } catch {
-  bannerBuffer = null;
+  welcomeVideoBuffer = null;
 }
-let cachedBannerFileId = null;
+let cachedVideoFileId = null;
 
 // Short-lived deduplication map to prevent duplicate Neon DB syncs if a user taps /start repeatedly within 15s
 const recentStartSync = new Map();
@@ -54,39 +54,43 @@ async function callTelegram(method, body) {
 
 async function sendWelcome(chatId) {
   // Fast path: reuse cached Telegram file_id via tiny JSON payload
-  if (cachedBannerFileId) {
+  if (cachedVideoFileId) {
     try {
-      const data = await callTelegram("sendPhoto", {
+      const data = await callTelegram("sendVideo", {
         chat_id: chatId,
-        photo: cachedBannerFileId,
+        video: cachedVideoFileId,
         caption: WELCOME_CAPTION,
         reply_markup: WELCOME_MARKUP,
+        supports_streaming: true,
       });
       if (data?.ok) return;
-      cachedBannerFileId = null;
+      cachedVideoFileId = null;
     } catch {
       // Fall through to upload / text fallback
     }
   }
 
   // First-send multipart upload caches Telegram's file_id for all subsequent users
-  if (bannerBuffer) {
+  if (welcomeVideoBuffer) {
     try {
       const form = new FormData();
       form.append("chat_id", String(chatId));
-      form.append("photo", new Blob([bannerBuffer], { type: "image/webp" }), "banner.webp");
+      form.append("video", new Blob([welcomeVideoBuffer], { type: "video/mp4" }), "welcome.mp4");
       form.append("caption", WELCOME_CAPTION);
       form.append("reply_markup", JSON.stringify(WELCOME_MARKUP));
+      form.append("supports_streaming", "true");
 
-      const res = await fetch(`${API_BASE}/sendPhoto`, {
+      const res = await fetch(`${API_BASE}/sendVideo`, {
         method: "POST",
         body: form,
       });
       const data = await res.json();
       if (data?.ok) {
-        if (Array.isArray(data.result?.photo) && data.result.photo.length > 0) {
-          cachedBannerFileId = data.result.photo[data.result.photo.length - 1].file_id;
-        }
+        cachedVideoFileId =
+          data.result?.video?.file_id ||
+          data.result?.animation?.file_id ||
+          data.result?.document?.file_id ||
+          null;
         return;
       }
     } catch {
@@ -121,6 +125,7 @@ function syncUserInBackground(fromUser, startParam) {
     username: fromUser.username ?? null,
     firstName: fromUser.first_name ?? null,
     startParam,
+    isPremium: Boolean(fromUser.is_premium),
   }).catch((dbErr) => {
     console.error("Background start sync error:", dbErr?.message || dbErr);
   });

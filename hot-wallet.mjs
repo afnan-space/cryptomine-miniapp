@@ -174,7 +174,7 @@ export async function executeHotWalletPayout({ coinSymbol, network, toAddress, a
         });
         await Promise.race([
           tx.wait(1),
-          new Promise((r) => setTimeout(r, 25000)),
+          new Promise((r) => setTimeout(r, 4000)),
         ]);
 
         return {
@@ -209,7 +209,7 @@ export async function executeHotWalletPayout({ coinSymbol, network, toAddress, a
       });
       await Promise.race([
         tx.wait(1),
-        new Promise((r) => setTimeout(r, 25000)),
+        new Promise((r) => setTimeout(r, 4000)),
       ]);
 
       return {

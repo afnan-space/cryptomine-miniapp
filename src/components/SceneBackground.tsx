@@ -1,18 +1,24 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import AutoVideo from "./AutoVideo";
 import caveBackground from "../assets/cave-background.webp";
-import caveLoop from "../assets/cave-background-loop.webm";
+import caveLoopMp4 from "../assets/cave-background-loop.mp4";
+import caveLoopWebm from "../assets/cave-background-loop.webm";
 
 /**
- * Full-screen looping cave environment fixed behind the page.
- * Renders the static cave WebP immediately at high priority so there is zero
- * black delay in Telegram WebView, then smoothly fades in the looping WebM.
+ * Full-screen looping cave environment fixed behind the Home page.
+ * Memoized & GPU-composited with H.264 MP4 primary + WebM fallback for zero stalls in Telegram WebView.
  */
-export default function SceneBackground() {
+function SceneBackgroundInner({ visible = true }: { visible?: boolean }) {
   const [videoReady, setVideoReady] = useState(false);
+  const handleReady = useCallback(() => setVideoReady(true), []);
 
   return (
-    <div className="fixed inset-0 -z-10 overflow-hidden bg-navy-950" aria-hidden>
+    <div
+      className={`fixed inset-0 -z-10 overflow-hidden bg-navy-950 transition-opacity duration-150 ${
+        visible ? "opacity-100" : "pointer-events-none opacity-0"
+      }`}
+      aria-hidden
+    >
       <img
         src={caveBackground}
         alt=""
@@ -21,9 +27,11 @@ export default function SceneBackground() {
         className="absolute inset-0 h-full w-full origin-top scale-[1.16] -translate-y-[12%] object-cover"
       />
       <AutoVideo
-        src={caveLoop}
+        src={caveLoopMp4}
+        fallbackSrc={caveLoopWebm}
         poster={caveBackground}
-        onReady={() => setVideoReady(true)}
+        active={visible}
+        onReady={handleReady}
         className={`h-full w-full origin-top scale-[1.16] -translate-y-[12%] object-cover transition-opacity duration-300 ${
           videoReady ? "opacity-100" : "opacity-0"
         }`}
@@ -33,3 +41,6 @@ export default function SceneBackground() {
     </div>
   );
 }
+
+const SceneBackground = memo(SceneBackgroundInner);
+export default SceneBackground;

@@ -1,42 +1,42 @@
+import { memo } from "react";
 import type { DisplayUser } from "../telegram/useTelegramUser";
-import { UNREAD_NOTIFICATIONS, USER_RANK } from "../config/appData";
+import { openTelegramLink } from "../telegram/useTelegram";
+import { USER_RANK } from "../config/appData";
 import { useLang } from "../i18n/LanguageContext";
-import { IconBell } from "./icons";
+import { IconSupport } from "./icons";
+
+const SUPPORT_BOT_URL = "https://t.me/ZORQAN_SUPPORT_BOT";
 
 /**
  * Floating profile overlay on top of the background video:
- * avatar + username + rank badge on the left, notification bell on the right.
+ * avatar + username + rank badge on the left, language & support button on the right.
  */
-export default function ProfileBar({
+function ProfileBarInner({
   user,
-  onBell,
+  onSupport,
   rank = "bronze",
-  unreadCount = UNREAD_NOTIFICATIONS,
 }: {
   user: DisplayUser;
-  onBell: () => void;
+  onSupport?: () => void;
   rank?: "bronze" | "silver";
-  unreadCount?: number;
 }) {
   const { lang, toggleLang, tr } = useLang();
   const isSilver = rank === "silver";
   return (
     <div
-      className="absolute inset-x-0 top-0 z-20 pb-6 bg-gradient-to-b from-navy-950/70 via-navy-950/30 to-transparent pt-[calc(env(safe-area-inset-top,0px)+1.5rem)]"
+      className="absolute inset-x-0 top-0 z-20 pb-6 bg-gradient-to-b from-navy-950/70 via-navy-950/30 to-transparent pt-[calc(env(safe-area-inset-top,0px)+1rem)]"
     >
       <div className="flex items-center justify-between gap-3 px-4">
         <div className="flex min-w-0 items-center gap-3">
           <img
             src={user.avatarUrl}
             alt="Your avatar"
-            className="h-13 w-13 shrink-0 rounded-full border-2 border-electric/50 object-cover shadow-[0_0_14px_rgba(77,141,255,0.45)]"
+            decoding="async"
+            className="h-12 w-12 shrink-0 rounded-full border-2 border-electric/50 object-cover shadow-[0_0_14px_rgba(77,141,255,0.45)]"
           />
-          <div className="min-w-0">
-            <p className="truncate text-lg font-bold text-white [text-shadow:0_1px_6px_rgba(0,0,0,0.8)]">
-              {user.displayName}
-            </p>
+          <div className="flex min-w-0 items-center">
             <span
-              className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold tracking-wide text-white ${
+              className={`-mt-0.5 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-extrabold tracking-wide text-white ${
                 isSilver
                   ? "bg-gradient-to-b from-[#E2E8F0] via-[#94A3B8] to-[#475569] shadow-[inset_0_2px_4px_rgba(255,255,255,0.85),inset_0_-3px_5px_rgba(30,41,59,0.55),0_4px_12px_rgba(0,0,0,0.35)]"
                   : "bg-gradient-to-b from-[#FFE566] via-[#FFC524] to-[#E59200] shadow-[inset_0_2px_4px_rgba(255,255,255,0.75),inset_0_-3px_5px_rgba(180,83,9,0.5),0_4px_12px_rgba(0,0,0,0.35)]"
@@ -81,19 +81,18 @@ export default function ProfileBar({
 
           <button
             type="button"
-            onClick={onBell}
+            onClick={() => (onSupport ? onSupport() : openTelegramLink(SUPPORT_BOT_URL))}
             className="relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-white/10 bg-navy-950/55 text-slate-200 backdrop-blur-sm transition-all duration-150 hover:border-electric/60 hover:text-white active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-cyan/70 cursor-pointer"
-            aria-label={`Notifications, ${unreadCount} unread`}
+            aria-label={tr("Support", "Поддержка")}
+            title="@ZORQAN_SUPPORT_BOT"
           >
-            <IconBell className="h-6 w-6" />
-            {unreadCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-navy-950 bg-red-500 px-1 text-[10px] font-bold leading-none text-white shadow-[0_0_8px_rgba(239,68,68,0.8)]">
-                {unreadCount}
-              </span>
-            )}
+            <IconSupport className="h-6 w-6" />
           </button>
         </div>
       </div>
     </div>
   );
 }
+
+const ProfileBar = memo(ProfileBarInner);
+export default ProfileBar;

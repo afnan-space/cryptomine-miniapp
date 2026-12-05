@@ -1,11 +1,15 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { sendWithdrawalAlertToAdmins } from "./admin-notify.mjs";
-import { sendUserWithdrawalReceipt } from "./receipt-generator.mjs";
+import {
+  sendUserWithdrawalProcessing,
+  sendUserWithdrawalReceipt,
+} from "./receipt-generator.mjs";
 import {
   buyMiner,
   collectMining,
   expireDepositSessionDb,
+  getRecentCompletedPayouts,
   initDb,
   markNotificationsRead,
   openGiftBox,
@@ -25,6 +29,53 @@ const TREASURY_EVM_ADDRESS = "0x3e7e5beeaefa098367bf2c9d6bfd03f3b14b9542";
 const BASE_CHAIN_ID = 8453;
 const BASE_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const RELAY_DEPOSIT_TTL_MS = 10 * 60 * 1000;
+
+let livePayoutsCache = { data: null, fetchedAt: 0 };
+const LIVE_PAYOUTS_CACHE_MS = 15_000;
+
+async function fetchChannelLivePayouts() {
+  const res = await fetch("https://t.me/s/ZORQAN_PAYOUT", {
+    headers: { "User-Agent": "Mozilla/5.0" },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!res.ok) return [];
+  const html = await res.text();
+  const blocks = html.split('class="tgme_widget_message_wrap').slice(1);
+  const parsed = [];
+  for (const block of blocks) {
+    const textMatch = block.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/);
+    if (!textMatch) continue;
+    const plain = textMatch[1]
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const amtMatch = plain.match(/\+?\s*(\d+(?:\.\d+)?)\s*(USDT|BNB|TON)/i);
+    if (!amtMatch) continue;
+    const amountUsdt = Math.round(parseFloat(amtMatch[1]) * 100000) / 100000;
+    const coinSymbol = amtMatch[2].toUpperCase();
+    const userMatch = plain.match(/@([a-zA-Z0-9_*]+)/);
+    const toMatch = plain.match(/Send To:\s*([0-9a-zA-Z.*_-]+)/i);
+    const addrMatches = plain.match(/0x[a-fA-F0-9]{4}\.\.\.[a-fA-F0-9]{4}/g);
+    const addressMasked = toMatch?.[1] || addrMatches?.[addrMatches.length - 1] || "0x****...****";
+    const dt = block.match(/datetime="([^"]+)"/)?.[1] || new Date().toISOString();
+    const postId = block.match(/data-post="([^"]+)"/)?.[1] || `tg-${parsed.length}`;
+    const bscScanUrl = block.match(/href="(https:\/\/bscscan\.com\/tx\/[^"]+)"/)?.[1] || null;
+    const txHash = bscScanUrl ? bscScanUrl.split("/tx/")[1] : null;
+    parsed.push({
+      id: `ch-${postId}`,
+      userMasked: userMatch ? `@${userMatch[1]}` : "@miner***",
+      addressMasked,
+      amountUsdt,
+      coinSymbol,
+      network: coinSymbol === "TON" ? "TON" : "BEP20",
+      txHash,
+      bscScanUrl,
+      createdAt: dt,
+    });
+  }
+  return parsed.reverse();
+}
 
 const RELAY_COIN_CONFIG = {
   usdt: {
@@ -47,8 +98,15 @@ const RELAY_COIN_CONFIG = {
   },
 };
 
-// Sliding-window in-memory rate limiters
+// Sliding-window in-memory rate limiters (sized for high-concurrency mobile CGNAT)
 const rateBuckets = new Map();
+setInterval(() => {
+  const cutoff = Date.now() - 120_000;
+  for (const [k, v] of rateBuckets) {
+    if (v.length === 0 || v[v.length - 1] < cutoff) rateBuckets.delete(k);
+  }
+}, 60_000).unref();
+
 function checkRateLimit(key, maxHits, windowMs) {
   const now = Date.now();
   let hits = rateBuckets.get(key);
@@ -61,11 +119,6 @@ function checkRateLimit(key, maxHits, windowMs) {
   }
   if (hits.length >= maxHits) return false;
   hits.push(now);
-  if (rateBuckets.size > 5000) {
-    for (const [k, v] of rateBuckets) {
-      if (v.length === 0 || now - v[v.length - 1] > windowMs) rateBuckets.delete(k);
-    }
-  }
   return true;
 }
 
@@ -75,6 +128,7 @@ function getClientIp(req) {
 }
 
 function isLocalLoopbackRequest(req) {
+  if (process.env.NODE_ENV === "production") return false;
   if (req.headers["cf-connecting-ip"] || req.headers["x-real-ip"]) return false;
   const host = String(req.headers.host || "").toLowerCase();
   const isLocalHost =
@@ -128,6 +182,7 @@ function verifyTelegramInitData(initDataRaw) {
     firstName: parsedUser.first_name ?? null,
     photoUrl: parsedUser.photo_url ?? null,
     startParam: params.get("start_param") ?? null,
+    isPremium: Boolean(parsedUser.is_premium),
   };
 }
 
@@ -196,7 +251,7 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
   const clientIp = getClientIp(req);
 
-  if (!checkRateLimit(`ip:${clientIp}`, 90, 60_000)) {
+  if (!checkRateLimit(`ip:${clientIp}`, 600, 60_000)) {
     sendJson(res, 429, { error: "Too many requests. Please slow down." });
     return;
   }
@@ -205,6 +260,28 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/api/health") {
       await pool.query("SELECT 1");
       sendJson(res, 200, { ok: true, database: "neon" });
+      return;
+    }
+
+    if (req.method === "GET" && path === "/api/payouts/live") {
+      const now = Date.now();
+      if (!livePayoutsCache.data || now - livePayoutsCache.fetchedAt > LIVE_PAYOUTS_CACHE_MS) {
+        const [channelPayouts, dbPayouts] = await Promise.all([
+          fetchChannelLivePayouts().catch(() => []),
+          getRecentCompletedPayouts(10).catch(() => []),
+        ]);
+        const seenTx = new Set();
+        const combined = [];
+        for (const item of [...dbPayouts, ...channelPayouts]) {
+          const key = item.txHash || item.id;
+          if (seenTx.has(key)) continue;
+          seenTx.add(key);
+          combined.push(item);
+          if (combined.length >= 20) break;
+        }
+        livePayoutsCache = { data: combined, fetchedAt: now };
+      }
+      sendJson(res, 200, { payouts: livePayoutsCache.data });
       return;
     }
 
@@ -240,8 +317,13 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (!checkRateLimit(`user:${authTelegramId}`, 120, 60_000)) {
+      sendJson(res, 429, { error: "Too many requests. Please slow down." });
+      return;
+    }
+
     if (SENSITIVE_PATHS.has(path)) {
-      if (!checkRateLimit(`sens:${clientIp}:${authTelegramId}`, 20, 60_000)) {
+      if (!checkRateLimit(`sens:${authTelegramId}`, 30, 60_000)) {
         sendJson(res, 429, { error: "Too many actions. Try again in a minute." });
         return;
       }
@@ -254,6 +336,7 @@ const server = createServer(async (req, res) => {
         firstName: signedUser ? signedUser.firstName : (body.firstName ?? null),
         photoUrl: signedUser ? signedUser.photoUrl : (body.photoUrl ?? null),
         startParam: signedUser?.startParam ?? body.startParam ?? null,
+        isPremium: signedUser ? signedUser.isPremium : Boolean(body.isPremium),
       });
       sendJson(res, 200, state);
       return;
@@ -362,7 +445,7 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/relay/status") {
       const checkEndpoint = String(body.checkEndpoint || "").trim();
-      if (!checkEndpoint || !checkEndpoint.startsWith("/intents/")) {
+      if (!/^\/intents\/[a-zA-Z0-9_/?=&.-]+$/.test(checkEndpoint) || checkEndpoint.includes("..")) {
         sendJson(res, 400, { error: "Invalid checkEndpoint" });
         return;
       }
@@ -407,6 +490,7 @@ const server = createServer(async (req, res) => {
         coinSymbol: body.coinSymbol,
         network: body.network,
         address: body.address,
+        amount: body.amount,
       });
       if (result.notificationPayload) {
         sendWithdrawalAlertToAdmins(result.notificationPayload).catch((err) => {
@@ -426,6 +510,15 @@ const server = createServer(async (req, res) => {
             txHash: result.notificationPayload.txHash,
             createdAt: new Date(),
           }).catch(() => {});
+        } else if (result.status === "Pending" && /^\d+$/.test(String(authTelegramId))) {
+          sendUserWithdrawalProcessing({
+            telegramId: authTelegramId,
+            amountUsdt: result.amount,
+            coinSymbol: body.coinSymbol || "USDT",
+            network: body.network || "BEP20",
+            address: body.address,
+            txId: result.notificationPayload.txId,
+          }).catch(() => {});
         }
       }
       sendJson(res, 200, {
@@ -437,16 +530,8 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/deposit-session") {
-      await saveDepositSessionDb({
-        telegramId: authTelegramId,
-        coinId: body.coinId,
-        depositAddress: body.depositAddress,
-        requestId: body.requestId ?? null,
-        checkEndpoint: body.checkEndpoint ?? null,
-        quotedAmountUsd: body.quotedAmountUsd ?? 3,
-        expiresAt: body.expiresAt,
-      });
-      sendJson(res, 200, { ok: true });
+      // Sessions are created server-side only inside /api/relay/quote to prevent spoofed session injection
+      sendJson(res, 403, { error: "Forbidden: deposit sessions are server-managed" });
       return;
     }
 
@@ -499,6 +584,24 @@ const server = createServer(async (req, res) => {
       sendJson(res, 500, { error: "Internal server error" });
     }
   }
+});
+
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+
+server.on("error", (err) => {
+  console.error("HTTP server error:", err?.message || err);
+  if (err?.code === "EADDRINUSE") {
+    process.exit(1);
+  }
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception (kept alive):", err?.message || err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection (kept alive):", reason);
 });
 
 initDb()

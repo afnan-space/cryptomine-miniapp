@@ -16,6 +16,7 @@ export interface DisplayUser {
   /** Referral start parameter if opened via invite link. */
   startParam: string | null;
   inTelegram: boolean;
+  isPremium: boolean;
 }
 
 const FALLBACK_NAME = "@guest_miner";
@@ -46,6 +47,7 @@ export function useTelegramUser(): DisplayUser {
         avatarUrl: avatarPlaceholder,
         startParam,
         inTelegram: false,
+        isPremium: false,
       };
     }
     const handle = tgUser.username
@@ -59,6 +61,7 @@ export function useTelegramUser(): DisplayUser {
       avatarUrl: tgUser.photoUrl ?? avatarPlaceholder,
       startParam: tgUser.startParam ?? startParam,
       inTelegram: isRunningInTelegram(),
+      isPremium: Boolean(tgUser.isPremium),
     };
   }, []);
 }

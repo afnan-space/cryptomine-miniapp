@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { TabId } from "./BottomNavbarTypes";
 
 export type { TabId };
@@ -23,7 +24,7 @@ export const TABS: Tab[] = [
  * for readability behind the tiles. The active tab gets a slight lift and
  * an indicator line underneath; artwork itself is never recolored.
  */
-export default function BottomNavbar({
+function BottomNavbarInner({
   active,
   onChange,
 }: {
@@ -54,6 +55,7 @@ export default function BottomNavbar({
               <img
                 src={tile}
                 alt=""
+                decoding="async"
                 draggable={false}
                 className="h-[min(14.5vw,3.5rem)] w-[min(14.5vw,3.5rem)] select-none object-contain [image-rendering:-webkit-optimize-contrast]"
               />
@@ -72,3 +74,6 @@ export default function BottomNavbar({
     </nav>
   );
 }
+
+const BottomNavbar = memo(BottomNavbarInner);
+export default BottomNavbar;

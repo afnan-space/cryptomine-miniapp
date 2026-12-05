@@ -10,6 +10,7 @@ export interface TelegramUserData {
   firstName: string | null;
   photoUrl: string | null;
   startParam: string | null;
+  isPremium: boolean;
 }
 
 interface TelegramWebApp {
@@ -24,11 +25,13 @@ interface TelegramWebApp {
       username?: string;
       first_name?: string;
       photo_url?: string;
+      is_premium?: boolean;
     };
   };
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
   openLink?: (url: string) => void;
+  openTelegramLink?: (url: string) => void;
 }
 
 declare global {
@@ -70,6 +73,7 @@ export function getTelegramUser(): TelegramUserData | null {
     firstName: user.first_name ?? null,
     photoUrl: user.photo_url ?? null,
     startParam,
+    isPremium: Boolean(user.is_premium),
   };
 }
 
@@ -117,6 +121,28 @@ export function isMobileTelegramClient(): boolean {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const isMobileUa = /Android|iPhone|iPad|iPod/i.test(ua);
   return hasTelegramUser && isMobilePlatform && isMobileUa;
+}
+
+/** Open a Telegram link (e.g. bot/channel) inside Telegram when available. */
+export function openTelegramLink(url: string): void {
+  const tg = window.Telegram?.WebApp;
+  if (tg?.openTelegramLink) {
+    try {
+      tg.openTelegramLink(url);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  if (tg?.openLink) {
+    try {
+      tg.openLink(url);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  window.open(url, "_blank", "noopener");
 }
 
 /** Open an external link via the Telegram client when available. */
