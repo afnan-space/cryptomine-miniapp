@@ -16,6 +16,7 @@ COPY --from=builder /app/package.json /app/package.json
 COPY --from=builder /app/db.mjs /app/db.mjs
 COPY --from=builder /app/server.mjs /app/server.mjs
 COPY --from=builder /app/bot.mjs /app/bot.mjs
+COPY --from=builder /app/bot-core.mjs /app/bot-core.mjs
 COPY --from=builder /app/admin-bot.mjs /app/admin-bot.mjs
 COPY --from=builder /app/admin-notify.mjs /app/admin-notify.mjs
 COPY --from=builder /app/hot-wallet.mjs /app/hot-wallet.mjs

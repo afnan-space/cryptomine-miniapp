@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { sendWithdrawalAlertToAdmins } from "./admin-notify.mjs";
+import { getWebhookSecret, handleStartUpdate } from "./bot-core.mjs";
 import {
   sendUserWithdrawalProcessing,
   sendUserWithdrawalReceipt,
@@ -251,7 +252,7 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
   const clientIp = getClientIp(req);
 
-  if (!checkRateLimit(`ip:${clientIp}`, 600, 60_000)) {
+  if (path !== "/api/telegram/webhook" && !checkRateLimit(`ip:${clientIp}`, 600, 60_000)) {
     sendJson(res, 429, { error: "Too many requests. Please slow down." });
     return;
   }
@@ -291,6 +292,23 @@ const server = createServer(async (req, res) => {
     }
 
     const body = await readJsonBody(req);
+
+    if (path === "/api/telegram/webhook") {
+      const expectedSecret = getWebhookSecret();
+      const gotSecret = String(req.headers["x-telegram-bot-api-secret-token"] || "");
+      const a = Buffer.from(expectedSecret);
+      const b = Buffer.from(gotSecret);
+      if (!expectedSecret || a.length !== b.length || !timingSafeEqual(a, b)) {
+        sendJson(res, 401, { error: "Unauthorized webhook" });
+        return;
+      }
+      handleStartUpdate(body).catch((err) => {
+        console.error("Webhook update error:", err?.message || err);
+      });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     const initDataHeader = req.headers["x-telegram-init-data"];
     const signedUser = verifyTelegramInitData(initDataHeader);
 
