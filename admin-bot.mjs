@@ -205,6 +205,7 @@ async function buildDashboardView() {
     ``,
     `📊 <b>System Global Overview:</b>`,
     `👥 Total Registered Users: <code>${stats.totalUsers}</code>`,
+    `🚫 Multi-Account Banned: <code>${stats.multiBannedUsers}</code>`,
     `💵 Total Available Balance: <code>${formatNum(stats.totalAvailableBalance, 4)}</code> USDT`,
     `📥 Total Deposited Capital: <code>${formatNum(stats.totalDepositedCapital, 2)}</code> USDT (<code>${stats.totalCoins.toLocaleString("en-US")}</code> Coins)`,
     `📤 Total Paid Out / Withdrawn: <code>${formatNum(stats.totalWithdrawn, 4)}</code> USDT`,
@@ -375,7 +376,8 @@ async function showUserList(chatId, messageId, page = 0, vipOnly = false) {
     items.forEach((u, idx) => {
       const rank = offset + idx + 1;
       const usernameTag = u.username ? `@${escapeHtml(u.username)}` : escapeHtml(u.first_name || "NoName");
-      const statusDot = u.is_banned ? "🔴" : "🟢";
+      const isEffBanned = Boolean(u.is_banned) || (Boolean(u.multi_banned) && !Boolean(u.multi_unbanned));
+      const statusDot = isEffBanned ? "🔴" : "🟢";
       if (vipOnly) {
         lines.push(
           `${rank}. 👑 ${usernameTag} (<code>${escapeHtml(u.telegram_id)}</code>) ${statusDot}`,
@@ -431,7 +433,19 @@ async function showUserDetail(chatId, messageId, queryOrId) {
   const displayName = escapeHtml(u.first_name || u.username || "User");
   const handle = u.username ? `@${escapeHtml(u.username)}` : "No Username";
   const minersCount = Object.values(u.owned_miners || {}).filter((v) => Number(v) > 0).length;
-  const statusText = u.is_banned ? "🔴 Banned" : "🟢 Active";
+  const isManualBanned = Boolean(u.is_banned);
+  const isMultiBanned = Boolean(u.multi_banned) && !Boolean(u.multi_unbanned);
+  const isEffectivelyBanned = isManualBanned || isMultiBanned;
+  const statusText =
+    isManualBanned && isMultiBanned
+      ? "🔴 Banned (Admin + Multi-Account)"
+      : isMultiBanned
+        ? "🔴 Multi-Account Banned"
+        : isManualBanned
+          ? "🔴 Banned"
+          : u.multi_unbanned
+            ? "🟢 Active (Multi-Approved)"
+            : "🟢 Active";
   const vipText = u.has_deposited ? "👑 VIP" : "🥉 Standard";
 
   const lines = [
@@ -474,7 +488,7 @@ async function showUserDetail(chatId, messageId, queryOrId) {
         callback_data: `adm:u_mining:${u.telegram_id}`,
       },
       {
-        text: u.is_banned ? "✅ Unban User" : "🚫 Ban User",
+        text: isEffectivelyBanned ? "✅ Unban User" : "🚫 Ban User",
         callback_data: `adm:u_ban:${u.telegram_id}:profile`,
       },
     ],
