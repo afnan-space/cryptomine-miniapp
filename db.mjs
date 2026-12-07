@@ -97,7 +97,12 @@ let initPromise = null;
 export async function initDb() {
   if (!initPromise) {
     initPromise = (async () => {
-      await pool.query(`
+      const ddlClient = await pool.connect();
+      try {
+        await ddlClient.query("BEGIN");
+        // Serialize concurrent container startups (server + bot + admin-bot) so DDL never deadlocks
+        await ddlClient.query("SELECT pg_advisory_xact_lock(74839201)");
+        await ddlClient.query(`
         CREATE TABLE IF NOT EXISTS users (
           telegram_id TEXT PRIMARY KEY,
           username TEXT,
@@ -230,9 +235,11 @@ export async function initDb() {
         SET mining_cycle_ends_at = COALESCE(mining_started_at, last_mined_at, NOW()) + INTERVAL '24 hours'
         WHERE mining_started = TRUE AND mining_cycle_ends_at IS NULL;
       `);
-      const seedRes = await pool.query(`SELECT value FROM app_settings WHERE key = 'alert_flags_seeded_done_v1'`);
-      if (seedRes.rows.length === 0) {
-        await pool.query(`
+        const seedRes = await ddlClient.query(
+          `SELECT value FROM app_settings WHERE key = 'alert_flags_seeded_done_v1'`,
+        );
+        if (seedRes.rows.length === 0) {
+          await ddlClient.query(`
           UPDATE users
           SET mining_stopped_notified = TRUE
           WHERE mining_cycle_ends_at IS NOT NULL
@@ -246,6 +253,14 @@ export async function initDb() {
           VALUES ('alert_flags_seeded_done_v1', '{"done":true}'::jsonb)
           ON CONFLICT (key) DO NOTHING;
         `);
+        }
+        await ddlClient.query("COMMIT");
+      } catch (err) {
+        await ddlClient.query("ROLLBACK").catch(() => {});
+        initPromise = null;
+        throw err;
+      } finally {
+        ddlClient.release();
       }
     })();
   }
