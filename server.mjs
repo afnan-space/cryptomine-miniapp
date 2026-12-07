@@ -17,6 +17,7 @@ import {
   markNotificationsRead,
   openGiftBox,
   pool,
+  processMiningAndBalanceAlerts,
   resetOpenedBoxes,
   saveDepositSessionDb,
   startStarterMining,
@@ -658,6 +659,13 @@ initDb()
     server.listen(PORT, "0.0.0.0", () => {
       console.log(`Neon DB API server listening on http://localhost:${PORT}`);
     });
+    // Background sweep for 0.01$ claim ready, 24h mining stopped, and 0.10$ withdrawal ready bot SMS
+    setTimeout(() => {
+      processMiningAndBalanceAlerts().catch(() => {});
+    }, 10_000);
+    setInterval(() => {
+      processMiningAndBalanceAlerts().catch(() => {});
+    }, 45_000);
   })
   .catch((err) => {
     console.error("Failed to initialize Neon DB:", err);

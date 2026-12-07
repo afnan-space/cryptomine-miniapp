@@ -55,7 +55,17 @@ function useToast() {
 export default function HomePage() {
   const user = useTelegramUser();
   const { message, show } = useToast();
-  const [activeTab, setActiveTab] = useState<TabId>("home");
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    try {
+      const t = new URLSearchParams(window.location.search).get("tab");
+      if (t === "earn" || t === "wallet" || t === "miners" || t === "tasks" || t === "home") {
+        return t;
+      }
+    } catch {
+      // ignore
+    }
+    return "home";
+  });
   const [earnSubTab, setEarnSubTab] = useState<EarnSubTab>("referral");
   const [walletSubView, setWalletSubView] = useState<"deposit" | "withdraw" | null>(null);
   const [homeWalletSheet, setHomeWalletSheet] = useState<"deposit" | "withdraw" | null>(null);

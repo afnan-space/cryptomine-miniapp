@@ -7,6 +7,12 @@ import {
   getConnectedHotWalletAddress,
   getHotWalletBalancesRpc,
 } from "./hot-wallet.mjs";
+import {
+  sendMiningClaimAvailableSms,
+  sendMiningStoppedSms,
+  sendReferralJoinedSms,
+  sendWithdrawalAvailableSms,
+} from "./user-notify.mjs";
 
 function loadEnvFile() {
   const envPath = resolve(process.cwd(), ".env");
@@ -210,6 +216,12 @@ export async function initDb() {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS boxes_opened_count INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS device_id TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS last_ip TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS wd_available_notified BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS claim_available_notified BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_stopped_notified BOOLEAN NOT NULL DEFAULT FALSE;
+        CREATE INDEX IF NOT EXISTS idx_users_active_mining_alerts
+          ON users (mining_cycle_ends_at)
+          WHERE (mining_started = TRUE OR owned_miners != '{}'::jsonb) AND is_banned = FALSE;
         ALTER TABLE users ALTER COLUMN mined_usdt SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN mining_rate_per_sec SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN owned_miners SET DEFAULT '{}'::jsonb;
@@ -218,6 +230,23 @@ export async function initDb() {
         SET mining_cycle_ends_at = COALESCE(mining_started_at, last_mined_at, NOW()) + INTERVAL '24 hours'
         WHERE mining_started = TRUE AND mining_cycle_ends_at IS NULL;
       `);
+      const seedRes = await pool.query(`SELECT value FROM app_settings WHERE key = 'alert_flags_seeded_done_v1'`);
+      if (seedRes.rows.length === 0) {
+        await pool.query(`
+          UPDATE users
+          SET mining_stopped_notified = TRUE
+          WHERE mining_cycle_ends_at IS NOT NULL
+            AND mining_cycle_ends_at < NOW() - INTERVAL '15 minutes'
+            AND mining_stopped_notified = FALSE;
+          UPDATE users
+          SET wd_available_notified = TRUE
+          WHERE total_balance_usdt >= 0.1
+            AND wd_available_notified = FALSE;
+          INSERT INTO app_settings (key, value)
+          VALUES ('alert_flags_seeded_done_v1', '{"done":true}'::jsonb)
+          ON CONFLICT (key) DO NOTHING;
+        `);
+      }
     })();
   }
   return initPromise;
@@ -299,26 +328,37 @@ function roundMined(val) {
   return Math.round((Number(val) || 0) * 100000000) / 100000000;
 }
 
-async function applyReferralAttribution(client, userRow, rawRefParam) {
-  if (!rawRefParam || userRow.referred_by) return;
-  const cleanCode = String(rawRefParam).trim().replace(/^ref_/i, "");
-  if (!cleanCode) return;
-
-  const refRes = await client.query(
-    `SELECT *
-     FROM users
-     WHERE telegram_id = $1
-        OR refer_code = $1
-        OR refer_code = $2
-        OR LOWER(username) = LOWER($3)
-     LIMIT 1
-     FOR UPDATE`,
-    [cleanCode, `ref_${cleanCode}`, cleanCode.replace(/^@+/, "")],
+async function findReferrerForUpdate(client, cleanCode) {
+  // Fast indexed lookup stages avoid slow multi-column OR scans at 100k+ users
+  const byId = await client.query(
+    `SELECT * FROM users WHERE telegram_id = $1 LIMIT 1 FOR UPDATE`,
+    [cleanCode],
   );
+  if (byId.rows.length > 0) return byId.rows[0];
 
-  if (refRes.rows.length === 0) return;
-  const referrer = refRes.rows[0];
-  if (referrer.telegram_id === userRow.telegram_id) return;
+  const byCode = await client.query(
+    `SELECT * FROM users WHERE refer_code = $1 OR refer_code = $2 LIMIT 1 FOR UPDATE`,
+    [cleanCode, `ref_${cleanCode}`],
+  );
+  if (byCode.rows.length > 0) return byCode.rows[0];
+
+  const cleanHandle = cleanCode.replace(/^@+/, "");
+  if (!cleanHandle) return null;
+  const byUsername = await client.query(
+    `SELECT * FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1 FOR UPDATE`,
+    [cleanHandle],
+  );
+  return byUsername.rows[0] || null;
+}
+
+async function applyReferralAttribution(client, userRow, rawRefParam) {
+  if (!rawRefParam || userRow.referred_by) return null;
+  const cleanCode = String(rawRefParam).trim().replace(/^ref_/i, "");
+  if (!cleanCode) return null;
+
+  const referrer = await findReferrerForUpdate(client, cleanCode);
+  if (!referrer) return null;
+  if (referrer.telegram_id === userRow.telegram_id) return null;
 
   const insertRef = await client.query(
     `INSERT INTO referrals (
@@ -339,7 +379,7 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
     ],
   );
 
-  if (insertRef.rows.length === 0) return;
+  if (insertRef.rows.length === 0) return null;
 
   await client.query(
     `UPDATE users SET referred_by = $1, updated_at = NOW() WHERE telegram_id = $2`,
@@ -358,7 +398,7 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
 
   await client.query(
     `UPDATE users
-     SET total_refer = total_refer + 1,
+     SET total_refer = GREATEST(total_refer + 1, (SELECT COUNT(*)::int FROM referrals WHERE referrer_id = $5)),
          gift_boxes_available = gift_boxes_available + $1,
          coins = $2,
          mined_usdt = $3,
@@ -394,6 +434,78 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
       `${friendDisplay} присоединился по вашей ссылке. Начислено +${REFERRAL_REWARDS.spinsPerInvite} спин и +${REFERRAL_REWARDS.coinsPerInvite} монет!`,
     ],
   );
+
+  return {
+    referrerTelegramId: referrer.telegram_id,
+    referredDisplay: friendDisplay,
+  };
+}
+
+async function maybeNotifyWithdrawalAvailable(telegramId) {
+  const uid = String(telegramId || "").trim();
+  if (!/^\d+$/.test(uid)) return;
+  try {
+    const res = await pool.query(
+      `UPDATE users
+       SET wd_available_notified = TRUE
+       WHERE telegram_id = $1
+         AND total_balance_usdt >= 0.1
+         AND wd_available_notified = FALSE
+         AND is_banned = FALSE
+       RETURNING total_balance_usdt`,
+      [uid],
+    );
+    if (res.rows.length > 0) {
+      await sendWithdrawalAvailableSms({
+        telegramId: uid,
+        balanceUsdt: res.rows[0].total_balance_usdt,
+      });
+    }
+  } catch {
+    // non-fatal alert failure
+  }
+}
+
+async function maybeNotifyUserMiningStatus(userRow) {
+  const uid = String(userRow?.telegram_id || "").trim();
+  if (!/^\d+$/.test(uid) || userRow?.is_banned) return;
+  try {
+    const { accrued, rate, cycleCompleted } = computeCycleAccrual(userRow);
+    if (rate <= 0) return;
+
+    if (cycleCompleted && !userRow.mining_stopped_notified) {
+      const res = await pool.query(
+        `UPDATE users
+         SET mining_stopped_notified = TRUE
+         WHERE telegram_id = $1
+           AND mining_stopped_notified = FALSE
+           AND is_banned = FALSE
+         RETURNING telegram_id`,
+        [uid],
+      );
+      if (res.rows.length > 0) {
+        await sendMiningStoppedSms({ telegramId: uid, minedUsdt: accrued });
+      }
+      return;
+    }
+
+    if (!cycleCompleted && accrued >= 0.01 && !userRow.claim_available_notified) {
+      const res = await pool.query(
+        `UPDATE users
+         SET claim_available_notified = TRUE
+         WHERE telegram_id = $1
+           AND claim_available_notified = FALSE
+           AND is_banned = FALSE
+         RETURNING telegram_id`,
+        [uid],
+      );
+      if (res.rows.length > 0) {
+        await sendMiningClaimAvailableSms({ telegramId: uid, minedUsdt: accrued });
+      }
+    }
+  } catch {
+    // non-fatal alert failure
+  }
 }
 
 function buildDeviceIpLockKeys({ deviceId = null, clientIp = null }) {
@@ -572,13 +684,27 @@ export async function syncUser({
       userRow = updated.rows[0];
     }
 
+    let referralEvent = null;
     if (startParam) {
-      await applyReferralAttribution(client, userRow, startParam);
-      const refreshed = await client.query(`SELECT * FROM users WHERE telegram_id = $1`, [uid]);
-      userRow = refreshed.rows[0];
+      referralEvent = await applyReferralAttribution(client, userRow, startParam);
+      if (referralEvent) {
+        const refreshed = await client.query(`SELECT * FROM users WHERE telegram_id = $1`, [uid]);
+        userRow = refreshed.rows[0];
+      }
     }
 
     await client.query("COMMIT");
+
+    if (referralEvent?.referrerTelegramId) {
+      sendReferralJoinedSms(referralEvent).catch(() => {});
+    }
+    if (!userRow.wd_available_notified && Number(userRow.total_balance_usdt) >= 0.1) {
+      maybeNotifyWithdrawalAvailable(uid).catch(() => {});
+    }
+    if (!justCreated) {
+      maybeNotifyUserMiningStatus(userRow).catch(() => {});
+    }
+
     return await getHydratedUserState(uid, userRow);
   } catch (err) {
     await client.query("ROLLBACK");
@@ -746,6 +872,8 @@ export async function startStarterMining(telegramId) {
            mining_started_at = COALESCE(mining_started_at, NOW()),
            mining_expires_at = COALESCE(mining_expires_at, NOW() + INTERVAL '20 days'),
            mining_cycle_ends_at = COALESCE(mining_cycle_ends_at, NOW() + INTERVAL '24 hours'),
+           claim_available_notified = CASE WHEN mining_cycle_ends_at IS NULL THEN FALSE ELSE claim_available_notified END,
+           mining_stopped_notified = CASE WHEN mining_cycle_ends_at IS NULL THEN FALSE ELSE mining_stopped_notified END,
            mined_usdt = $1,
            mining_rate_per_sec = $2,
            last_mined_at = NOW(),
@@ -797,6 +925,8 @@ export async function collectMining(telegramId) {
            mining_started = TRUE,
            mining_rate_per_sec = $2,
            mining_cycle_ends_at = NOW() + INTERVAL '24 hours',
+           claim_available_notified = FALSE,
+           mining_stopped_notified = FALSE,
            last_mined_at = NOW(),
            updated_at = NOW()
        WHERE telegram_id = $3`,
@@ -812,6 +942,9 @@ export async function collectMining(telegramId) {
     }
 
     await client.query("COMMIT");
+    if (newBalance >= 0.1) {
+      maybeNotifyWithdrawalAvailable(uid).catch(() => {});
+    }
     return { collected, state: await getHydratedUserState(uid) };
   } catch (err) {
     await client.query("ROLLBACK");
@@ -866,10 +999,12 @@ export async function buyMiner(telegramId, machineId) {
            mining_rate_per_sec = $4,
            mining_started = TRUE,
            mining_cycle_ends_at = $5,
+           claim_available_notified = CASE WHEN $7 THEN claim_available_notified ELSE FALSE END,
+           mining_stopped_notified = CASE WHEN $7 THEN mining_stopped_notified ELSE FALSE END,
            last_mined_at = NOW(),
            updated_at = NOW()
        WHERE telegram_id = $6`,
-      [newDepositBal, JSON.stringify(owned), accrued, newRate, cycleExpr, uid],
+      [newDepositBal, JSON.stringify(owned), accrued, newRate, cycleExpr, uid, Boolean(hasActiveCycle)],
     );
 
     await client.query(
@@ -1012,6 +1147,9 @@ export async function openGiftBox(telegramId, boxId) {
     }
 
     await client.query("COMMIT");
+    if (rewardType === "usdt" && Number(updatedUserRow?.total_balance_usdt) >= 0.1) {
+      maybeNotifyWithdrawalAvailable(uid).catch(() => {});
+    }
     return {
       rewardType,
       rewardUsd,
@@ -1106,10 +1244,12 @@ export async function creditDeposit({
       );
     }
 
+    let creditedReferrerId = null;
     // Award 8% referral commission on 3$+ deposits
     if (row.referred_by && amount >= REFERRAL_REWARDS.minDepositUsd) {
       const commission = roundUsdt(amount * REFERRAL_REWARDS.commissionRate);
       if (commission > 0) {
+        creditedReferrerId = row.referred_by;
         await client.query(
           `UPDATE users
            SET total_balance_usdt = total_balance_usdt + $1,
@@ -1147,6 +1287,9 @@ export async function creditDeposit({
     }
 
     await client.query("COMMIT");
+    if (creditedReferrerId) {
+      maybeNotifyWithdrawalAvailable(creditedReferrerId).catch(() => {});
+    }
     return await getHydratedUserState(uid);
   } catch (err) {
     await client.query("ROLLBACK");
@@ -1305,6 +1448,7 @@ export async function submitWithdraw({
       `UPDATE users
        SET total_balance_usdt = $1,
            total_withdrawn_usdt = $2,
+           wd_available_notified = CASE WHEN $1 < 0.1 THEN FALSE ELSE wd_available_notified END,
            updated_at = NOW()
        WHERE telegram_id = $3`,
       [remainingBalance, newWithdrawn, uid],
@@ -1718,6 +1862,7 @@ export async function rejectWithdrawalTx(txId) {
       ],
     );
     await client.query("COMMIT");
+    maybeNotifyWithdrawalAvailable(tx.telegram_id).catch(() => {});
     return tx;
   } catch (err) {
     await client.query("ROLLBACK");
@@ -1772,12 +1917,17 @@ export async function adjustUserBalanceAdmin(telegramId, deltaUsdt) {
   const res = await pool.query(
     `UPDATE users
      SET total_balance_usdt = GREATEST(0, total_balance_usdt + $1),
+         wd_available_notified = CASE
+           WHEN GREATEST(0, total_balance_usdt + $1) < 0.1 THEN FALSE
+           ELSE wd_available_notified
+         END,
          updated_at = NOW()
      WHERE telegram_id = $2
      RETURNING total_balance_usdt`,
     [delta, String(telegramId)],
   );
   if (res.rows.length === 0) throw new Error("User not found");
+  const nextBal = roundUsdt(res.rows[0].total_balance_usdt);
   await pool.query(
     `INSERT INTO transactions (telegram_id, type, title, amount_usdt, status)
      VALUES ($1, $2, $3, $4, 'Completed')`,
@@ -1788,7 +1938,10 @@ export async function adjustUserBalanceAdmin(telegramId, deltaUsdt) {
       Math.abs(delta),
     ],
   );
-  return roundUsdt(res.rows[0].total_balance_usdt);
+  if (nextBal >= 0.1) {
+    maybeNotifyWithdrawalAvailable(telegramId).catch(() => {});
+  }
+  return nextBal;
 }
 
 export async function adjustUserCoinsAdmin(telegramId, deltaCoins) {
@@ -2185,4 +2338,126 @@ export async function getRecentCompletedPayouts(limit = 8) {
     bscScanUrl: r.tx_ref ? `https://bscscan.com/tx/${r.tx_ref}` : null,
     createdAt: r.created_at,
   }));
+}
+
+let alertSweepRunning = false;
+
+async function runBatched(items, fn, batchSize = 15) {
+  for (let i = 0; i < items.length; i += batchSize) {
+    await Promise.allSettled(items.slice(i, i + batchSize).map(fn));
+  }
+}
+
+/**
+ * Periodic worker (safe for 100k+ users) that atomically marks & dispatches:
+ * 1) 24h Mining Stopped ("Mining Stop, please claim!")
+ * 2) Active Mining >= 0.01 USDT ("Mining Claim is available!")
+ * 3) Balance >= 0.10 USDT ("Withdrawal is available!")
+ */
+export async function processMiningAndBalanceAlerts() {
+  if (alertSweepRunning) return { skipped: true };
+  alertSweepRunning = true;
+  try {
+    await initDb();
+
+    // 1) 24h Mining Stop notifications
+    const stoppedRes = await pool.query(`
+      WITH targets AS (
+        SELECT telegram_id
+        FROM users
+        WHERE (mining_started = TRUE OR owned_miners != '{}'::jsonb)
+          AND is_banned = FALSE
+          AND mining_cycle_ends_at IS NOT NULL
+          AND mining_cycle_ends_at <= NOW()
+          AND mining_cycle_ends_at >= NOW() - INTERVAL '2 hours'
+          AND mining_stopped_notified = FALSE
+          AND COALESCE(mining_rate_per_sec, 0) > 0
+          AND telegram_id ~ '^[0-9]+$'
+        LIMIT 150
+      )
+      UPDATE users u
+      SET mining_stopped_notified = TRUE
+      FROM targets t
+      WHERE u.telegram_id = t.telegram_id
+        AND u.mining_stopped_notified = FALSE
+      RETURNING u.telegram_id, u.mined_usdt, u.mining_rate_per_sec, u.last_mined_at,
+                u.mining_cycle_ends_at, u.mining_started, u.mining_expires_at, u.owned_miners, u.coins
+    `);
+    if (stoppedRes.rows.length > 0) {
+      await runBatched(stoppedRes.rows, (r) => {
+        const { accrued } = computeCycleAccrual(r);
+        return sendMiningStoppedSms({ telegramId: r.telegram_id, minedUsdt: accrued });
+      });
+    }
+
+    // 2) Mining Claim >= 0.01$ notifications (during active cycle)
+    const claimRes = await pool.query(`
+      WITH targets AS (
+        SELECT telegram_id
+        FROM users
+        WHERE (mining_started = TRUE OR owned_miners != '{}'::jsonb)
+          AND is_banned = FALSE
+          AND (mining_cycle_ends_at IS NULL OR mining_cycle_ends_at > NOW())
+          AND claim_available_notified = FALSE
+          AND COALESCE(mining_rate_per_sec, 0) > 0
+          AND telegram_id ~ '^[0-9]+$'
+          AND (
+            COALESCE(mined_usdt, 0) +
+            GREATEST(0, EXTRACT(EPOCH FROM (NOW() - COALESCE(last_mined_at, NOW())))) * mining_rate_per_sec
+          ) >= 0.01
+        LIMIT 150
+      )
+      UPDATE users u
+      SET claim_available_notified = TRUE
+      FROM targets t
+      WHERE u.telegram_id = t.telegram_id
+        AND u.claim_available_notified = FALSE
+      RETURNING u.telegram_id, u.mined_usdt, u.mining_rate_per_sec, u.last_mined_at,
+                u.mining_cycle_ends_at, u.mining_started, u.mining_expires_at, u.owned_miners, u.coins
+    `);
+    if (claimRes.rows.length > 0) {
+      await runBatched(claimRes.rows, (r) => {
+        const { accrued } = computeCycleAccrual(r);
+        return sendMiningClaimAvailableSms({ telegramId: r.telegram_id, minedUsdt: accrued });
+      });
+    }
+
+    // 3) Withdrawal >= 0.10$ notifications (catches any missed edge cases)
+    const wdRes = await pool.query(`
+      WITH targets AS (
+        SELECT telegram_id
+        FROM users
+        WHERE total_balance_usdt >= 0.1
+          AND wd_available_notified = FALSE
+          AND is_banned = FALSE
+          AND telegram_id ~ '^[0-9]+$'
+        LIMIT 100
+      )
+      UPDATE users u
+      SET wd_available_notified = TRUE
+      FROM targets t
+      WHERE u.telegram_id = t.telegram_id
+        AND u.wd_available_notified = FALSE
+      RETURNING u.telegram_id, u.total_balance_usdt
+    `);
+    if (wdRes.rows.length > 0) {
+      await runBatched(wdRes.rows, (r) =>
+        sendWithdrawalAvailableSms({
+          telegramId: r.telegram_id,
+          balanceUsdt: r.total_balance_usdt,
+        }),
+      );
+    }
+
+    return {
+      stoppedCount: stoppedRes.rows.length,
+      claimCount: claimRes.rows.length,
+      wdCount: wdRes.rows.length,
+    };
+  } catch (err) {
+    console.error("Mining alert sweep error:", err?.message || err);
+    return { error: err?.message || String(err) };
+  } finally {
+    alertSweepRunning = false;
+  }
 }

@@ -19,6 +19,7 @@ COPY --from=builder /app/bot.mjs /app/bot.mjs
 COPY --from=builder /app/bot-core.mjs /app/bot-core.mjs
 COPY --from=builder /app/admin-bot.mjs /app/admin-bot.mjs
 COPY --from=builder /app/admin-notify.mjs /app/admin-notify.mjs
+COPY --from=builder /app/user-notify.mjs /app/user-notify.mjs
 COPY --from=builder /app/hot-wallet.mjs /app/hot-wallet.mjs
 COPY --from=builder /app/receipt-generator.mjs /app/receipt-generator.mjs
 COPY --from=builder /app/src/assets/bot-welcome.mp4 /app/src/assets/bot-welcome.mp4

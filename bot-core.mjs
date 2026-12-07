@@ -145,7 +145,26 @@ export async function handleStartUpdate(update) {
   const parts = text.split(/\s+/);
   const startParam = parts.length > 1 ? parts[1] : null;
 
-  syncUserInBackground(msg.from, startParam);
+  if (startParam && msg.from?.id) {
+    // Run DB referral attribution + welcome video concurrently and await both so referrals never drop
+    await Promise.allSettled([
+      syncUser({
+        telegramId: String(msg.from.id),
+        username: msg.from.username ?? null,
+        firstName: msg.from.first_name ?? null,
+        startParam,
+        isPremium: Boolean(msg.from.is_premium),
+      }).catch((dbErr) => {
+        console.error("Referral start sync error:", dbErr?.message || dbErr);
+      }),
+      sendWelcome(msg.chat.id).catch((err) => {
+        console.error("Welcome send error:", err?.message || err);
+      }),
+    ]);
+    return;
+  }
+
+  syncUserInBackground(msg.from, null);
   await sendWelcome(msg.chat.id).catch((err) => {
     console.error("Welcome send error:", err?.message || err);
   });
