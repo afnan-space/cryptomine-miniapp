@@ -648,9 +648,6 @@ export default function EarnPage({
                       <span className="tabular-nums text-xs font-bold text-emerald-400">
                         +{friend.rewardEarned.toFixed(2)} USDT
                       </span>
-                      <p className="text-[10px] font-semibold text-amber-400">
-                        +{friend.spinsAwarded} {tr("Spin", "Спин")} • +{friend.coinsAwarded} {tr("Coins", "Монет")}
-                      </p>
                     </div>
                   </div>
                 ))

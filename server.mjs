@@ -3,10 +3,12 @@ import { createServer } from "node:http";
 import { sendWithdrawalAlertToAdmins } from "./admin-notify.mjs";
 import { getWebhookSecret, handleStartUpdate } from "./bot-core.mjs";
 import {
+  sendPayoutChannelPost,
   sendUserWithdrawalProcessing,
   sendUserWithdrawalReceipt,
 } from "./receipt-generator.mjs";
 import {
+  assertDeviceIpAllowed,
   buyMiner,
   collectMining,
   expireDepositSessionDb,
@@ -196,7 +198,7 @@ function sendJson(res, status, data) {
     "Cache-Control": "no-store",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data",
+    "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data, X-Device-Id",
   });
   res.end(payload);
 }
@@ -242,7 +244,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data",
+      "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data, X-Device-Id",
     });
     res.end();
     return;
@@ -347,6 +349,8 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    const deviceId = String(req.headers["x-device-id"] || body.deviceId || "").trim() || null;
+
     if (path === "/api/user/sync") {
       const state = await syncUser({
         telegramId: authTelegramId,
@@ -355,10 +359,14 @@ const server = createServer(async (req, res) => {
         photoUrl: signedUser ? signedUser.photoUrl : (body.photoUrl ?? null),
         startParam: signedUser?.startParam ?? body.startParam ?? null,
         isPremium: signedUser ? signedUser.isPremium : Boolean(body.isPremium),
+        deviceId,
+        clientIp,
       });
       sendJson(res, 200, state);
       return;
     }
+
+    await assertDeviceIpAllowed(authTelegramId, { deviceId, clientIp });
 
     if (path === "/api/mining/start") {
       const state = await startStarterMining(authTelegramId);
@@ -519,15 +527,30 @@ const server = createServer(async (req, res) => {
           result.notificationPayload.txHash &&
           /^\d+$/.test(String(authTelegramId))
         ) {
-          sendUserWithdrawalReceipt({
-            telegramId: authTelegramId,
-            amountUsdt: result.amount,
-            coinSymbol: body.coinSymbol || "USDT",
-            network: body.network || "BEP20",
-            address: body.address,
-            txHash: result.notificationPayload.txHash,
-            createdAt: new Date(),
-          }).catch(() => {});
+          livePayoutsCache.fetchedAt = 0;
+          Promise.allSettled([
+            sendUserWithdrawalReceipt({
+              telegramId: authTelegramId,
+              amountUsdt: result.amount,
+              coinSymbol: body.coinSymbol || "USDT",
+              network: body.network || "BEP20",
+              address: body.address,
+              txHash: result.notificationPayload.txHash,
+              createdAt: new Date(),
+            }),
+            sendPayoutChannelPost({
+              telegramId: authTelegramId,
+              username: result.notificationPayload.username || null,
+              firstName: result.notificationPayload.firstName || null,
+              amountUsdt: result.amount,
+              coinSymbol: body.coinSymbol || "USDT",
+              fromAddress: result.notificationPayload.fromAddress || null,
+              toAddress: body.address,
+              txHash: result.notificationPayload.txHash,
+              bscScanUrl: result.notificationPayload.bscScanUrl || null,
+              createdAt: new Date(),
+            }),
+          ]).catch(() => {});
         } else if (result.status === "Pending" && /^\d+$/.test(String(authTelegramId))) {
           sendUserWithdrawalProcessing({
             telegramId: authTelegramId,
@@ -577,6 +600,14 @@ const server = createServer(async (req, res) => {
 
     sendJson(res, 404, { error: "Not found" });
   } catch (err) {
+    if (err && typeof err === "object" && err.code === "MULTI_ACCOUNT") {
+      sendJson(res, 403, {
+        error: "Multi-account detected on this device or IP",
+        code: "MULTI_ACCOUNT",
+        supportBot: "@ZORQAN_SUPPORT_BOT",
+      });
+      return;
+    }
     const message = err instanceof Error ? err.message : "Internal server error";
     const isForbidden = message.includes("suspended") || message.includes("Unauthorized");
     const isClientErr =

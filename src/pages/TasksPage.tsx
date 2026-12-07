@@ -125,7 +125,6 @@ export default function TasksPage({
   onOpenBox,
   onResetBoxes,
   onGoToRefer,
-  onNotify,
   onBack,
 }: {
   boxesAvailable: number;
@@ -134,7 +133,6 @@ export default function TasksPage({
   onOpenBox: (boxId: string) => Promise<BoxReward | number | void> | void;
   onResetBoxes: () => void;
   onGoToRefer: () => void;
-  onNotify?: (msg: string) => void;
   onBack: () => void;
 }) {
   const { tr } = useLang();
@@ -175,58 +173,58 @@ export default function TasksPage({
   const isOpened = boxReward !== null;
   const isDailyLimitReached = limitBannerShown || dailyBoxesOpened >= 10;
 
-  const handleOpen = () => {
+  const handleOpen = async () => {
     if (isOpening || isOpened) return;
     if (isDailyLimitReached) {
       setLimitBannerShown(true);
       return;
     }
     if (boxesAvailable <= 0) {
-      onNotify?.("No gift boxes left! Refer a friend to get +1 box.");
       return;
     }
     setIsOpening(true);
     triggerPhoneVibration([40, 35, 65], "impact");
 
-    const openTimer = window.setTimeout(async () => {
-      try {
-        await onOpenBox("main-box");
+    try {
+      // Fire server open immediately in parallel with a quick 260ms shake animation for snappy response
+      await Promise.all([
+        onOpenBox("main-box"),
+        new Promise<void>((resolve) => {
+          const t = window.setTimeout(resolve, 260);
+          timersRef.current.push(t);
+        }),
+      ]);
 
-        const kinds: VectorSpark["kind"][] = ["star", "diamond", "ribbon", "orb"];
-        const burst: VectorSpark[] = Array.from({ length: 18 }, (_, i) => {
-          const angle = (i / 18) * Math.PI * 2 + (Math.random() * 0.25 - 0.12);
-          const distance = 74 + Math.random() * 58;
-          return {
-            id: Date.now() + i,
-            kind: kinds[i % kinds.length],
-            color: SPARK_COLORS[i % SPARK_COLORS.length],
-            size: 11 + Math.floor(Math.random() * 9),
-            dx: `${Math.cos(angle) * distance}px`,
-            dy: `${Math.sin(angle) * distance - 24}px`,
-            rotate: Math.floor(Math.random() * 360),
-          };
-        });
+      const kinds: VectorSpark["kind"][] = ["star", "diamond", "ribbon", "orb"];
+      const burst: VectorSpark[] = Array.from({ length: 18 }, (_, i) => {
+        const angle = (i / 18) * Math.PI * 2 + (Math.random() * 0.25 - 0.12);
+        const distance = 74 + Math.random() * 58;
+        return {
+          id: Date.now() + i,
+          kind: kinds[i % kinds.length],
+          color: SPARK_COLORS[i % SPARK_COLORS.length],
+          size: 11 + Math.floor(Math.random() * 9),
+          dx: `${Math.cos(angle) * distance}px`,
+          dy: `${Math.sin(angle) * distance - 24}px`,
+          rotate: Math.floor(Math.random() * 360),
+        };
+      });
 
-        setSparks(burst);
-        triggerPhoneVibration([65, 45, 110], "success");
+      setSparks(burst);
+      triggerPhoneVibration([65, 45, 110], "success");
 
-        const clearTimer = window.setTimeout(() => {
-          setSparks([]);
-        }, 1100);
-        timersRef.current.push(clearTimer);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : "Failed to open Gift Box";
-        if (msg.includes("Daily Limit")) {
-          setLimitBannerShown(true);
-        } else {
-          onNotify?.(msg);
-        }
-      } finally {
-        setIsOpening(false);
+      const clearTimer = window.setTimeout(() => {
+        setSparks([]);
+      }, 1100);
+      timersRef.current.push(clearTimer);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Daily Limit")) {
+        setLimitBannerShown(true);
       }
-    }, 680);
-
-    timersRef.current.push(openTimer);
+    } finally {
+      setIsOpening(false);
+    }
   };
 
   const handleReset = () => {

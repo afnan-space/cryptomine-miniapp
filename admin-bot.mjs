@@ -1,5 +1,5 @@
 import { buildWithdrawalNotificationView } from "./admin-notify.mjs";
-import { sendUserWithdrawalReceipt } from "./receipt-generator.mjs";
+import { sendPayoutChannelPost, sendUserWithdrawalReceipt } from "./receipt-generator.mjs";
 import {
   adjustUserBalanceAdmin,
   adjustUserCoinsAdmin,
@@ -990,15 +990,29 @@ async function handleCallbackQuery(cb) {
         callback_query_id: cb.id,
         text: `✅ Paid #${tx.id} (${tx.tx_ref ? tx.tx_ref.slice(0, 10) + "..." : "OK"})`,
       });
-      await sendUserWithdrawalReceipt({
-        telegramId: tx.telegram_id,
-        amountUsdt: tx.amount_usdt,
-        coinSymbol: tx.coin_symbol || "USDT",
-        network: tx.network || "BEP20",
-        address: tx.address,
-        txHash: tx.tx_ref,
-        createdAt: new Date(),
-      });
+      await Promise.allSettled([
+        sendUserWithdrawalReceipt({
+          telegramId: tx.telegram_id,
+          amountUsdt: tx.amount_usdt,
+          coinSymbol: tx.coin_symbol || "USDT",
+          network: tx.network || "BEP20",
+          address: tx.address,
+          txHash: tx.tx_ref,
+          createdAt: new Date(),
+        }),
+        sendPayoutChannelPost({
+          telegramId: tx.telegram_id,
+          username: tx.username || null,
+          firstName: tx.first_name || null,
+          amountUsdt: tx.amount_usdt,
+          coinSymbol: tx.coin_symbol || "USDT",
+          fromAddress: tx.fromAddress || null,
+          toAddress: tx.address,
+          txHash: tx.tx_ref,
+          bscScanUrl: tx.bscScanUrl,
+          createdAt: new Date(),
+        }),
+      ]);
       if (origin === "notif") {
         const notifData = await getWithdrawalNotificationData(txId, { autoPay: false });
         if (notifData) {

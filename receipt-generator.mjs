@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Resvg } from "@resvg/resvg-js";
+import { getConnectedHotWalletAddress } from "./hot-wallet.mjs";
 
 const TEMPLATE_PATH = resolve(process.cwd(), "src/assets/customer-review-template.jpg");
 const FONT_PATH = resolve(process.cwd(), "src/assets/receipt-font.ttf");
@@ -24,31 +25,66 @@ function escapeXml(str) {
 
 function formatReceiptAmount(amountUsdt, coinSymbol = "USDT") {
   const num = Number(amountUsdt) || 0;
-  let numStr;
-  if (num > 0 && num < 0.01) {
-    numStr = num.toFixed(5).replace(/0+$/, "").replace(/\.$/, "");
-  } else if (num > 0 && num < 1) {
-    const four = num.toFixed(4).replace(/0+$/, "");
-    numStr = four.split(".")[1]?.length < 2 ? num.toFixed(2) : four;
-  } else {
-    numStr = num.toFixed(2);
-  }
+  const numStr = num === 0 ? "0" : parseFloat(num.toFixed(5)).toString();
   return `${numStr} ${String(coinSymbol || "USDT").toUpperCase()}`;
 }
 
 function formatReceiptDateTime(dateInput = new Date()) {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
   const valid = Number.isNaN(d.getTime()) ? new Date() : d;
-  const mm = String(valid.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(valid.getUTCDate()).padStart(2, "0");
-  const yyyy = valid.getUTCFullYear();
-  const hh = String(valid.getUTCHours()).padStart(2, "0");
-  const min = String(valid.getUTCMinutes()).padStart(2, "0");
-  const ss = String(valid.getUTCSeconds()).padStart(2, "0");
-  return {
-    dateStr: `${mm}/${dd}/${yyyy}`,
-    timeStr: `${hh}:${min}:${ss}`,
-  };
+  const tz = process.env.RECEIPT_TIMEZONE || "Asia/Dhaka";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(valid);
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    return {
+      dateStr: `${map.month}/${map.day}/${map.year}`,
+      timeStr: `${map.hour}:${map.minute}:${map.second}`,
+    };
+  } catch {
+    const utc6 = new Date(valid.getTime() + 6 * 3600 * 1000);
+    const mm = String(utc6.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(utc6.getUTCDate()).padStart(2, "0");
+    const yyyy = utc6.getUTCFullYear();
+    const hh = String(utc6.getUTCHours()).padStart(2, "0");
+    const min = String(utc6.getUTCMinutes()).padStart(2, "0");
+    const ss = String(utc6.getUTCSeconds()).padStart(2, "0");
+    return {
+      dateStr: `${mm}/${dd}/${yyyy}`,
+      timeStr: `${hh}:${min}:${ss}`,
+    };
+  }
+}
+
+export function maskChannelAddress(addr) {
+  const s = String(addr || "").trim();
+  if (s.length <= 10) return s || "0x****";
+  return `${s.slice(0, 6)}...${s.slice(-4)}`;
+}
+
+export function maskChannelAccount({ username = null, firstName = null, telegramId = null } = {}) {
+  const cleanUser = String(username || "").replace(/^@+/, "").trim();
+  if (cleanUser) {
+    if (cleanUser.length >= 5) return `@${cleanUser.slice(0, 2)}***${cleanUser.slice(-2)}`;
+    if (cleanUser.length === 4) return `@${cleanUser.slice(0, 2)}***${cleanUser.slice(-1)}`;
+    return `@${cleanUser.slice(0, 1)}***`;
+  }
+  const cleanName = String(firstName || "").trim();
+  if (cleanName) {
+    if (cleanName.length >= 5) return `${cleanName.slice(0, 2)}***${cleanName.slice(-2)}`;
+    if (cleanName.length >= 2) return `${cleanName.slice(0, 2)}***`;
+    return `${cleanName}***`;
+  }
+  const idStr = String(telegramId || "");
+  return `User ***${idStr.slice(-3) || "000"}`;
 }
 
 /**
@@ -245,5 +281,80 @@ export async function sendUserWithdrawalProcessing({
     return Boolean(data?.ok);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Posts instant payout confirmation to the public Telegram payout channel (@ZORQAN_PAYOUT)
+ * using the Admin Bot token, matching the exact Customer Review receipt image, Russian caption,
+ * masked sender/recipient addresses, and Official Bot + Bsc Transaction inline buttons.
+ */
+export async function sendPayoutChannelPost({
+  telegramId = null,
+  username = null,
+  firstName = null,
+  amountUsdt,
+  coinSymbol = "USDT",
+  fromAddress = null,
+  toAddress = "-",
+  txHash = null,
+  bscScanUrl = null,
+  createdAt = new Date(),
+}) {
+  const token = process.env.ADMIN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
+  const channelId = String(process.env.PAYOUT_CHANNEL_ID || "@ZORQAN_PAYOUT").trim();
+  if (!token || !channelId) {
+    return { ok: false, messageId: null, error: "Missing bot token or payout channel ID" };
+  }
+
+  const sym = String(coinSymbol || "USDT").toUpperCase();
+  const amtText = formatReceiptAmount(amountUsdt, sym);
+  const accountMasked = maskChannelAccount({ username, firstName, telegramId });
+  const resolvedFrom = fromAddress || getConnectedHotWalletAddress() || process.env.HOT_WALLET_ADDRESS || "";
+  const fromMasked = maskChannelAddress(resolvedFrom);
+  const toMasked = maskChannelAddress(toAddress);
+
+  const botUsername = String(process.env.TELEGRAM_BOT_USERNAME || "zorqanbot").replace(/^@+/, "");
+  const officialBotUrl = `https://t.me/${botUsername}`;
+  const txUrl = bscScanUrl || (txHash ? `https://bscscan.com/tx/${txHash}` : null);
+
+  const caption = [
+    `💰 Вывод успешно выполнен: +${amtText}`,
+    `👤 Аккаунт: ${accountMasked}`,
+    ``,
+    `📥 From: ${fromMasked}`,
+    `📤 Send To: ${toMasked}`,
+    ``,
+    `✅ Ваш платёж успешно обработан.`,
+  ].join("\n");
+
+  const inlineRow = [{ text: "🤖 Official Bot", url: officialBotUrl }];
+  if (txUrl) {
+    inlineRow.push({ text: "🔍 Bsc Transaction", url: txUrl });
+  }
+  const replyMarkup = { inline_keyboard: [inlineRow] };
+
+  try {
+    const pngBuffer = renderWithdrawalReceiptPng({ amountUsdt, coinSymbol: sym, createdAt });
+    const form = new FormData();
+    form.append("chat_id", channelId);
+    form.append("photo", new Blob([pngBuffer], { type: "image/png" }), "payout-review.png");
+    form.append("caption", caption);
+    form.append("reply_markup", JSON.stringify(replyMarkup));
+
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: "POST",
+      body: form,
+    });
+    const data = await res.json();
+    if (data?.ok) {
+      return { ok: true, messageId: data.result?.message_id ?? null, error: null };
+    }
+    console.error("Payout channel post failed:", data?.description || data);
+    return { ok: false, messageId: null, error: data?.description || "Telegram API error" };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("Payout channel post error:", msg);
+    return { ok: false, messageId: null, error: msg };
   }
 }

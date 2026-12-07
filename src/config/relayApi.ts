@@ -1,3 +1,5 @@
+import { getOrCreateDeviceId } from "../telegram/deviceId";
+
 export type SupportedCoinId = "usdt" | "ton" | "bnb";
 
 export const RELAY_DEPOSIT_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -24,6 +26,10 @@ function getClientAuthHeaders(): Record<string, string> {
     (typeof window !== "undefined" ? window.Telegram?.WebApp?.initData : undefined) || "";
   if (tgInitData) {
     headers["X-Telegram-Init-Data"] = tgInitData;
+  }
+  const deviceId = getOrCreateDeviceId();
+  if (deviceId) {
+    headers["X-Device-Id"] = deviceId;
   }
   return headers;
 }

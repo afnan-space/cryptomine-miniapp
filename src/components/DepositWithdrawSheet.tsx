@@ -330,7 +330,6 @@ export default function DepositWithdrawSheet({
               depositAddress,
             });
           }
-          onNotify?.(`Deposit of +${amountToAdd.toFixed(2)} USDT credited!`);
           closeAnimated();
         }
       } catch {
@@ -450,7 +449,6 @@ export default function DepositWithdrawSheet({
         await navigator.clipboard.writeText(depositAddress);
       }
       setCopied(true);
-      onNotify?.(`${selectedCoin.symbol} address copied!`);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(true);

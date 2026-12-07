@@ -10,6 +10,7 @@ import UpgradeBanner from "../components/UpgradeBanner";
 import { MINERS } from "../config/miners";
 import { MINING_DATA } from "../config/appData";
 import {
+  MultiAccountError,
   buyMinerApi,
   collectMiningApi,
   creditDepositApi,
@@ -26,12 +27,12 @@ import {
 import type { EarnSubTab } from "./EarnPage";
 import { openTelegramLink } from "../telegram/useTelegram";
 import { useTelegramUser } from "../telegram/useTelegramUser";
-import { useLang } from "../i18n/LanguageContext";
 
 const MinersPage = lazy(() => import("./MinersPage"));
 const TasksPage = lazy(() => import("./TasksPage"));
 const EarnPage = lazy(() => import("./EarnPage"));
 const WalletPage = lazy(() => import("./WalletPage"));
+const MultiAccountGate = lazy(() => import("./MultiAccountGate"));
 
 /** Simple self-hinting toast; no external dependencies. */
 function useToast() {
@@ -53,7 +54,6 @@ function useToast() {
 
 export default function HomePage() {
   const user = useTelegramUser();
-  const { tr } = useLang();
   const { message, show } = useToast();
   const [activeTab, setActiveTab] = useState<TabId>("home");
   const [earnSubTab, setEarnSubTab] = useState<EarnSubTab>("referral");
@@ -83,6 +83,7 @@ export default function HomePage() {
   const [ownedLevels, setOwnedLevels] = useState<Record<string, number>>({});
   /** Opened mystery gift boxes: box id → reward entry. */
   const [openedBoxes, setOpenedBoxes] = useState<Record<string, OpenedBoxEntry>>({});
+  const [multiAccountBlocked, setMultiAccountBlocked] = useState<boolean>(false);
 
   const applyHydratedState = useCallback((state: HydratedUserState) => {
     if (!state?.user) return;
@@ -131,6 +132,10 @@ export default function HomePage() {
           if (!cancelled) applyHydratedState(state);
         })
         .catch((err) => {
+          if (!cancelled && err instanceof MultiAccountError) {
+            setMultiAccountBlocked(true);
+            return;
+          }
           console.warn("Neon DB sync fallback:", err);
         });
     };
@@ -175,22 +180,21 @@ export default function HomePage() {
     setMiningSyncedAtMs(nowMs);
     setMiningStarted(true);
     setCycleEndsAt(nextEndIso);
-    show(tr("Mining started!", "Майнинг запущен!"));
     startMiningApi(user.telegramId)
       .then(({ state }) => applyHydratedState(state))
       .catch(() => {});
-  }, [show, tr, user.telegramId, applyHydratedState]);
+  }, [user.telegramId, applyHydratedState]);
 
   const handleBuyMachine = useCallback(
     async (id: string) => {
       try {
         const { state } = await buyMinerApi(user.telegramId, id);
         applyHydratedState(state);
-      } catch (err: unknown) {
-        show(err instanceof Error ? err.message : "Purchase failed");
+      } catch {
+        // Handled inline in Miners shop
       }
     },
-    [user.telegramId, applyHydratedState, show],
+    [user.telegramId, applyHydratedState],
   );
 
   const handleOpenDeposit = useCallback(() => {
@@ -200,16 +204,15 @@ export default function HomePage() {
   // Claim whenever mined >= 0.01$ -> credits Wallet and immediately restarts mining
   const handleMine = useCallback(async () => {
     try {
-      const { collected, state } = await collectMiningApi(user.telegramId);
+      const { state } = await collectMiningApi(user.telegramId);
       applyHydratedState(state);
-      show(`+${collected.toFixed(6)} USDT ${tr("claimed to Wallet!", "зачислено в кошелёк!")}`);
-    } catch (err: unknown) {
-      show(err instanceof Error ? err.message : "Claim minimum 0.01$");
+    } catch {
+      // Ignored cleanly until minimum claim threshold is reached
     }
-  }, [show, tr, user.telegramId, applyHydratedState]);
+  }, [user.telegramId, applyHydratedState]);
 
   const handleQuickAction = useCallback(
-    (id: string, label: string) => {
+    (id: string) => {
       if (id === "referral") {
         setEarnSubTab("referral");
         setActiveTab("earn");
@@ -217,11 +220,9 @@ export default function HomePage() {
         setActiveTab("tasks");
       } else if (id === "deposit" || id === "withdraw") {
         setHomeWalletSheet(id);
-      } else {
-        show(`${label} — coming soon`);
       }
     },
-    [show],
+    [],
   );
   // the upgrade banner leads to the Miners Shop
   const handleUpgrade = useCallback(() => setActiveTab("miners"), []);
@@ -239,14 +240,9 @@ export default function HomePage() {
     async (boxId: string) => {
       const { rewardType, rewardUsd, rewardCoins, state } = await openBoxApi(user.telegramId, boxId);
       applyHydratedState(state);
-      if (rewardType === "coins") {
-        show(`+${rewardCoins} Coins added to boost your mining!`);
-      } else {
-        show(`+${rewardUsd.toFixed(2)} USDT added to Wallet!`);
-      }
       return { rewardType, rewardUsd, rewardCoins };
     },
-    [show, user.telegramId, applyHydratedState],
+    [user.telegramId, applyHydratedState],
   );
 
   const handleResetBoxes = useCallback(() => {
@@ -255,6 +251,14 @@ export default function HomePage() {
       .then(({ state }) => applyHydratedState(state))
       .catch(() => {});
   }, [user.telegramId, applyHydratedState]);
+
+  if (multiAccountBlocked) {
+    return (
+      <Suspense fallback={null}>
+        <MultiAccountGate telegramId={user.telegramId} />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="relative min-h-dvh">
@@ -291,7 +295,6 @@ export default function HomePage() {
             <BalanceCard
               onMine={handleMine}
               onStartMining={handleStartMining}
-              onCycleHint={show}
               miningStarted={miningStarted}
               balanceUsdt={minedUsdt}
               syncedAtMs={miningSyncedAtMs}
@@ -311,7 +314,6 @@ export default function HomePage() {
                   depositBalance={depositBalanceUsdt}
                   onBuy={handleBuyMachine}
                   onOpenDeposit={handleOpenDeposit}
-                  onNotify={show}
                 />
               ) : activeTab === "tasks" ? (
                 <TasksPage
@@ -324,7 +326,6 @@ export default function HomePage() {
                     setEarnSubTab("referral");
                     setActiveTab("earn");
                   }}
-                  onNotify={show}
                   onBack={() => setActiveTab("home")}
                 />
               ) : activeTab === "earn" ? (
@@ -335,7 +336,6 @@ export default function HomePage() {
                   referralBonusUsdt={referralBonusUsdt}
                   referrals={referrals}
                   onBack={() => setActiveTab("home")}
-                  onNotify={show}
                 />
               ) : activeTab === "wallet" ? (
                 <WalletPage

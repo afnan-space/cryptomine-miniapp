@@ -1,3 +1,14 @@
+import { getOrCreateDeviceId } from "../telegram/deviceId";
+
+export class MultiAccountError extends Error {
+  readonly code = "MULTI_ACCOUNT";
+  readonly supportBot = "@ZORQAN_SUPPORT_BOT";
+  constructor(message = "Multi-account detected") {
+    super(message);
+    this.name = "MultiAccountError";
+  }
+}
+
 export interface BoxReward {
   rewardType: "usdt" | "coins";
   rewardUsd: number;
@@ -82,9 +93,13 @@ export interface HydratedUserState {
 async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T> {
   const tgInitData =
     (typeof window !== "undefined" ? window.Telegram?.WebApp?.initData : undefined) || "";
+  const deviceId = getOrCreateDeviceId();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (tgInitData) {
     headers["X-Telegram-Init-Data"] = tgInitData;
+  }
+  if (deviceId) {
+    headers["X-Device-Id"] = deviceId;
   }
   const res = await fetch(url, {
     method: "POST",
@@ -93,6 +108,9 @@ async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 403 && data?.code === "MULTI_ACCOUNT") {
+      throw new MultiAccountError(data?.error || "Multi-account detected");
+    }
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
   return data as T;
@@ -105,8 +123,12 @@ export function syncUserState(payload: {
   photoUrl?: string | null;
   startParam?: string | null;
   isPremium?: boolean;
+  deviceId?: string | null;
 }): Promise<HydratedUserState> {
-  return postApi<HydratedUserState>("/api/user/sync", payload);
+  return postApi<HydratedUserState>("/api/user/sync", {
+    ...payload,
+    deviceId: payload.deviceId ?? getOrCreateDeviceId(),
+  });
 }
 
 export function startMiningApi(telegramId: string): Promise<{ state: HydratedUserState }> {

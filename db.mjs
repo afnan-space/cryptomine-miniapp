@@ -182,6 +182,13 @@ export async function initDb() {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
 
+        CREATE TABLE IF NOT EXISTS device_ip_locks (
+          lock_key TEXT PRIMARY KEY,
+          owner_telegram_id TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_device_ip_locks_owner ON device_ip_locks(owner_telegram_id);
+
         CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(telegram_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_transactions_user_type_created ON transactions(telegram_id, type, created_at DESC);
@@ -201,6 +208,8 @@ export async function initDb() {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS is_telegram_premium BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS boxes_opened_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS device_id TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_ip TEXT;
         ALTER TABLE users ALTER COLUMN mined_usdt SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN mining_rate_per_sec SET DEFAULT 0;
         ALTER TABLE users ALTER COLUMN owned_miners SET DEFAULT '{}'::jsonb;
@@ -387,9 +396,50 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
   );
 }
 
+function buildDeviceIpLockKeys({ deviceId = null, clientIp = null }) {
+  const keys = [];
+  const cleanDev = String(deviceId || "").trim();
+  if (/^[a-zA-Z0-9_-]{8,96}$/.test(cleanDev)) {
+    keys.push({ key: `dev:${cleanDev}`, cleanDev });
+  }
+  const cleanIp = String(clientIp || "").trim();
+  if (cleanIp && cleanIp !== "unknown" && cleanIp.length <= 80) {
+    keys.push({ key: `ip:${cleanIp}`, cleanIp });
+  }
+  return {
+    lockKeys: keys.map((k) => k.key),
+    cleanDev: /^[a-zA-Z0-9_-]{8,96}$/.test(cleanDev) ? cleanDev : null,
+    cleanIp: cleanIp && cleanIp !== "unknown" && cleanIp.length <= 80 ? cleanIp : null,
+  };
+}
+
+function makeMultiAccountError() {
+  const err = new Error("Multi-account detected on this device or IP");
+  err.code = "MULTI_ACCOUNT";
+  return err;
+}
+
+export async function assertDeviceIpAllowed(telegramId, { deviceId = null, clientIp = null } = {}) {
+  await initDb();
+  const uid = String(telegramId || "").trim();
+  if (!uid) return;
+  const { lockKeys } = buildDeviceIpLockKeys({ deviceId, clientIp });
+  if (lockKeys.length === 0) return;
+
+  const res = await pool.query(
+    `SELECT owner_telegram_id FROM device_ip_locks WHERE lock_key = ANY($1) LIMIT 5`,
+    [lockKeys],
+  );
+  for (const r of res.rows) {
+    if (String(r.owner_telegram_id) !== uid) {
+      throw makeMultiAccountError();
+    }
+  }
+}
+
 /**
  * Ensures a user exists in Neon DB, updates profile info, accrues offline mining,
- * and attributes referral if startParam is provided.
+ * enforces 1-account-per-device/IP lock, and attributes referral if startParam is provided.
  */
 export async function syncUser({
   telegramId,
@@ -398,6 +448,8 @@ export async function syncUser({
   photoUrl = null,
   startParam = null,
   isPremium = false,
+  deviceId = null,
+  clientIp = null,
 }) {
   await initDb();
   const uid = String(telegramId).trim();
@@ -405,10 +457,32 @@ export async function syncUser({
 
   const cleanUsername = normalizeHandle(username);
   const referCode = uid;
+  const { lockKeys, cleanDev, cleanIp } = buildDeviceIpLockKeys({ deviceId, clientIp });
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+
+    if (lockKeys.length > 0) {
+      const lockRes = await client.query(
+        `SELECT lock_key, owner_telegram_id
+         FROM device_ip_locks
+         WHERE lock_key = ANY($1)
+         FOR UPDATE`,
+        [lockKeys],
+      );
+      for (const row of lockRes.rows) {
+        if (String(row.owner_telegram_id) !== uid) {
+          throw makeMultiAccountError();
+        }
+      }
+      await client.query(
+        `INSERT INTO device_ip_locks (lock_key, owner_telegram_id)
+         SELECT k, $1 FROM UNNEST($2::text[]) AS k
+         ON CONFLICT (lock_key) DO NOTHING`,
+        [uid, lockKeys],
+      );
+    }
 
     let existing = await client.query(
       `SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`,
@@ -487,11 +561,13 @@ export async function syncUser({
                ELSE mining_cycle_ends_at
              END,
              is_telegram_premium = CASE WHEN $7::boolean IS TRUE THEN TRUE ELSE is_telegram_premium END,
+             device_id = COALESCE($8, device_id),
+             last_ip = COALESCE($9, last_ip),
              last_mined_at = NOW(),
              updated_at = NOW()
          WHERE telegram_id = $6
          RETURNING *`,
-        [cleanUsername, firstName, photoUrl, accrued, rate, uid, Boolean(isPremium)],
+        [cleanUsername, firstName, photoUrl, accrued, rate, uid, Boolean(isPremium), cleanDev, cleanIp],
       );
       userRow = updated.rows[0];
     }
@@ -829,9 +905,6 @@ export async function openGiftBox(telegramId, boxId) {
     if ((Number(row.gift_boxes_available) || 0) <= 0) {
       throw new Error("No Mystery Gift Boxes remaining");
     }
-    if (row.opened_boxes && row.opened_boxes[safeBoxId] !== undefined) {
-      throw new Error("Gift Box already opened — reset to open another");
-    }
 
     const dailyBoxRes = await client.query(
       `SELECT COUNT(*)::int AS today_count
@@ -883,6 +956,7 @@ export async function openGiftBox(telegramId, boxId) {
     const newBoxes = Math.max(0, (Number(row.gift_boxes_available) || 0) - 1);
     const nextOpenedCount = openedCount + 1;
 
+    let updatedUserRow;
     if (rewardType === "coins") {
       const { accrued } = computeCycleAccrual(row);
       const newCoins = (Number(row.coins) || 0) + rewardCoins;
@@ -893,7 +967,7 @@ export async function openGiftBox(telegramId, boxId) {
         newCoins,
       );
 
-      await client.query(
+      const updRes = await client.query(
         `UPDATE users
          SET coins = $1,
              mined_usdt = $2,
@@ -903,9 +977,11 @@ export async function openGiftBox(telegramId, boxId) {
              boxes_opened_count = $6,
              last_mined_at = NOW(),
              updated_at = NOW()
-         WHERE telegram_id = $7`,
+         WHERE telegram_id = $7
+         RETURNING *`,
         [newCoins, accrued, newRate, newBoxes, JSON.stringify(opened), nextOpenedCount, uid],
       );
+      updatedUserRow = updRes.rows[0];
 
       await client.query(
         `INSERT INTO transactions (telegram_id, type, title, amount_usdt, coin_delta, status)
@@ -915,16 +991,18 @@ export async function openGiftBox(telegramId, boxId) {
     } else {
       const newBalance = roundUsdt(Number(row.total_balance_usdt) + rewardUsd);
 
-      await client.query(
+      const updRes = await client.query(
         `UPDATE users
          SET total_balance_usdt = $1,
              gift_boxes_available = $2,
              opened_boxes = $3::jsonb,
              boxes_opened_count = $4,
              updated_at = NOW()
-         WHERE telegram_id = $5`,
+         WHERE telegram_id = $5
+         RETURNING *`,
         [newBalance, newBoxes, JSON.stringify(opened), nextOpenedCount, uid],
       );
+      updatedUserRow = updRes.rows[0];
 
       await client.query(
         `INSERT INTO transactions (telegram_id, type, title, amount_usdt, coin_delta, status)
@@ -938,7 +1016,7 @@ export async function openGiftBox(telegramId, boxId) {
       rewardType,
       rewardUsd,
       rewardCoins,
-      state: await getHydratedUserState(uid),
+      state: await getHydratedUserState(uid, updatedUserRow),
     };
   } catch (err) {
     await client.query("ROLLBACK");
@@ -1262,6 +1340,7 @@ export async function submitWithdraw({
     let finalStatus = "Pending";
     let txHash = null;
     let bscScanUrl = null;
+    let fromAddress = null;
     let paidAmount = null;
     let paidCoin = null;
     let autoPayFallbackReason = null;
@@ -1272,6 +1351,7 @@ export async function submitWithdraw({
         finalStatus = "Completed";
         txHash = paidTx.tx_ref || null;
         bscScanUrl = paidTx.bscScanUrl || (txHash ? `https://bscscan.com/tx/${txHash}` : null);
+        fromAddress = paidTx.fromAddress || null;
         paidAmount = paidTx.paidAmount ?? withdrawAmount;
         paidCoin = paidTx.paidCoin ?? coinSymbol;
       } catch (autoErr) {
@@ -1291,6 +1371,7 @@ export async function submitWithdraw({
         autoPayFallbackReason,
         txHash,
         bscScanUrl,
+        fromAddress,
         paidAmount,
         paidCoin,
         amountUsdt: withdrawAmount,
@@ -1560,6 +1641,7 @@ export async function approveWithdrawalTx(txId, options = {}) {
   }
 
   // Step 3: Mark Completed with on-chain tx_hash and notify user
+  let userRow = null;
   const finClient = await pool.connect();
   try {
     await finClient.query("BEGIN");
@@ -1576,6 +1658,11 @@ export async function approveWithdrawalTx(txId, options = {}) {
         `Ваш вывод ${Number(lockedTx.amount_usdt).toFixed(2)} USDT (${lockedTx.coin_symbol || "USDT"}) выплачен. Tx: ${payout.txHash}`,
       ],
     );
+    const uRes = await finClient.query(
+      `SELECT username, first_name FROM users WHERE telegram_id = $1`,
+      [lockedTx.telegram_id],
+    );
+    userRow = uRes.rows[0] || null;
     await finClient.query("COMMIT");
   } catch (err) {
     await finClient.query("ROLLBACK");
@@ -1589,6 +1676,9 @@ export async function approveWithdrawalTx(txId, options = {}) {
     status: "Completed",
     tx_ref: payout.txHash,
     bscScanUrl: payout.bscScanUrl,
+    fromAddress: payout.fromAddress || null,
+    username: userRow?.username || null,
+    first_name: userRow?.first_name || null,
     paidAmount: payout.paidAmount,
     paidCoin: payout.coinSymbol,
     autoPay: isAuto,
