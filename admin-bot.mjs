@@ -204,8 +204,8 @@ async function buildDashboardView() {
     `━━━━━━━━━━━━━━━━━━━━`,
     ``,
     `📊 <b>System Global Overview:</b>`,
-    `👥 Total Registered Users: <code>${stats.totalUsers}</code>`,
-    `🚫 Multi-Account Banned: <code>${stats.multiBannedUsers}</code>`,
+    `👥 Total Registered Users: <code>${stats.totalUsers}</code> (Telegram: <code>${stats.telegramUsers}</code>)`,
+    `🛡️ Multi-Account Policy: <code>Allowed (All Users Active)</code>`,
     `💵 Total Available Balance: <code>${formatNum(stats.totalAvailableBalance, 4)}</code> USDT`,
     `📥 Total Deposited Capital: <code>${formatNum(stats.totalDepositedCapital, 2)}</code> USDT (<code>${stats.totalCoins.toLocaleString("en-US")}</code> Coins)`,
     `📤 Total Paid Out / Withdrawn: <code>${formatNum(stats.totalWithdrawn, 4)}</code> USDT`,
@@ -376,7 +376,7 @@ async function showUserList(chatId, messageId, page = 0, vipOnly = false) {
     items.forEach((u, idx) => {
       const rank = offset + idx + 1;
       const usernameTag = u.username ? `@${escapeHtml(u.username)}` : escapeHtml(u.first_name || "NoName");
-      const isEffBanned = Boolean(u.is_banned) || (Boolean(u.multi_banned) && !Boolean(u.multi_unbanned));
+      const isEffBanned = Boolean(u.is_banned);
       const statusDot = isEffBanned ? "🔴" : "🟢";
       if (vipOnly) {
         lines.push(
@@ -434,18 +434,8 @@ async function showUserDetail(chatId, messageId, queryOrId) {
   const handle = u.username ? `@${escapeHtml(u.username)}` : "No Username";
   const minersCount = Object.values(u.owned_miners || {}).filter((v) => Number(v) > 0).length;
   const isManualBanned = Boolean(u.is_banned);
-  const isMultiBanned = Boolean(u.multi_banned) && !Boolean(u.multi_unbanned);
-  const isEffectivelyBanned = isManualBanned || isMultiBanned;
-  const statusText =
-    isManualBanned && isMultiBanned
-      ? "🔴 Banned (Admin + Multi-Account)"
-      : isMultiBanned
-        ? "🔴 Multi-Account Banned"
-        : isManualBanned
-          ? "🔴 Banned"
-          : u.multi_unbanned
-            ? "🟢 Active (Multi-Approved)"
-            : "🟢 Active";
+  const isEffectivelyBanned = isManualBanned;
+  const statusText = isManualBanned ? "🔴 Banned" : "🟢 Active";
   const vipText = u.has_deposited ? "👑 VIP" : "🥉 Standard";
 
   const lines = [

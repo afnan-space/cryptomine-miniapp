@@ -547,69 +547,14 @@ function buildDeviceIpLockKeys({ deviceId = null, clientIp = null }) {
   };
 }
 
-function makeMultiAccountError() {
-  const err = new Error("Multi-account detected on this device or IP");
-  err.code = "MULTI_ACCOUNT";
-  return err;
-}
-
-async function recordMultiAccountBan(uid, { username = null, firstName = null, photoUrl = null, cleanDev = null, cleanIp = null } = {}) {
-  const upd = await pool.query(
-    `UPDATE users
-     SET multi_banned = TRUE,
-         username = COALESCE($2, username),
-         first_name = COALESCE($3, first_name),
-         photo_url = COALESCE($4, photo_url),
-         device_id = COALESCE($5, device_id),
-         last_ip = COALESCE($6, last_ip),
-         updated_at = NOW()
-     WHERE telegram_id = $1
-     RETURNING telegram_id`,
-    [uid, username, firstName, photoUrl, cleanDev, cleanIp],
-  );
-  if (upd.rows.length === 0) {
-    await pool.query(
-      `INSERT INTO users (telegram_id, username, first_name, photo_url, refer_code, device_id, last_ip, multi_banned)
-       VALUES ($1, $2, $3, $4, $1, $5, $6, TRUE)
-       ON CONFLICT DO NOTHING`,
-      [uid, username, firstName, photoUrl, cleanDev, cleanIp],
-    );
-  }
-}
-
-async function isUserMultiUnbanned(uid) {
-  const res = await pool.query(
-    `SELECT multi_unbanned FROM users WHERE telegram_id = $1 LIMIT 1`,
-    [uid],
-  );
-  return Boolean(res.rows[0]?.multi_unbanned);
-}
-
-export async function assertDeviceIpAllowed(telegramId, { deviceId = null, clientIp = null } = {}) {
-  await initDb();
-  const uid = String(telegramId || "").trim();
-  if (!uid) return;
-  const { lockKeys, cleanDev, cleanIp } = buildDeviceIpLockKeys({ deviceId, clientIp });
-  if (lockKeys.length === 0) return;
-
-  const res = await pool.query(
-    `SELECT owner_telegram_id FROM device_ip_locks WHERE lock_key = ANY($1) LIMIT 5`,
-    [lockKeys],
-  );
-  for (const r of res.rows) {
-    if (String(r.owner_telegram_id) !== uid) {
-      if (await isUserMultiUnbanned(uid)) {
-        return;
-      }
-      await recordMultiAccountBan(uid, { cleanDev, cleanIp }).catch(() => {});
-      throw makeMultiAccountError();
-    }
-  }
+export async function assertDeviceIpAllowed() {
+  // Multiple accounts per device/IP are allowed; never block or ban users.
+  return;
 }
 
 /**
  * Ensures a user exists in Neon DB, updates profile info, accrues offline mining,
- * enforces 1-account-per-device/IP lock, and attributes referral if startParam is provided.
+ * and attributes referral if startParam is provided. Multiple accounts per device/IP are allowed.
  */
 export async function syncUser({
   telegramId,
@@ -627,47 +572,11 @@ export async function syncUser({
 
   const cleanUsername = normalizeHandle(username);
   const referCode = uid;
-  const { lockKeys, cleanDev, cleanIp } = buildDeviceIpLockKeys({ deviceId, clientIp });
+  const { cleanDev, cleanIp } = buildDeviceIpLockKeys({ deviceId, clientIp });
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-
-    if (lockKeys.length > 0) {
-      const lockRes = await client.query(
-        `SELECT lock_key, owner_telegram_id
-         FROM device_ip_locks
-         WHERE lock_key = ANY($1)
-         FOR UPDATE`,
-        [lockKeys],
-      );
-      let multiConflict = false;
-      for (const row of lockRes.rows) {
-        if (String(row.owner_telegram_id) !== uid) {
-          multiConflict = true;
-          break;
-        }
-      }
-      if (multiConflict) {
-        if (!(await isUserMultiUnbanned(uid))) {
-          await recordMultiAccountBan(uid, {
-            username: cleanUsername,
-            firstName,
-            photoUrl,
-            cleanDev,
-            cleanIp,
-          }).catch(() => {});
-          throw makeMultiAccountError();
-        }
-      } else {
-        await client.query(
-          `INSERT INTO device_ip_locks (lock_key, owner_telegram_id)
-           SELECT k, $1 FROM UNNEST($2::text[]) AS k
-           ON CONFLICT (lock_key) DO NOTHING`,
-          [uid, lockKeys],
-        );
-      }
-    }
 
     let existing = await client.query(
       `SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`,
@@ -2169,6 +2078,7 @@ export async function getAdminDashboardStats() {
     pool.query(`
       SELECT
         COUNT(*)::int AS total_users,
+        COUNT(*) FILTER (WHERE telegram_id ~ '^[0-9]+$')::int AS telegram_users,
         COALESCE(SUM(total_balance_usdt), 0) AS total_available_balance,
         COALESCE(SUM(deposit_balance_usdt), 0) AS total_deposit_balance,
         COALESCE(SUM(coins), 0)::bigint AS total_coins,
@@ -2176,7 +2086,6 @@ export async function getAdminDashboardStats() {
         COALESCE(SUM(referral_bonus_usdt), 0) AS total_referral_bonus,
         COUNT(*) FILTER (WHERE mining_started = TRUE)::int AS active_starters,
         COUNT(*) FILTER (WHERE has_deposited = TRUE)::int AS vip_users,
-        COUNT(*) FILTER (WHERE multi_banned = TRUE AND multi_unbanned = FALSE)::int AS multi_banned_users,
         COUNT(*) FILTER (WHERE is_banned = TRUE)::int AS manual_banned_users,
         COALESCE(SUM(total_refer), 0)::bigint AS total_refers
       FROM users
@@ -2215,6 +2124,7 @@ export async function getAdminDashboardStats() {
 
   return {
     totalUsers: Number(u.total_users) || 0,
+    telegramUsers: Number(u.telegram_users) || 0,
     totalAvailableBalance: roundUsdt(u.total_available_balance),
     totalDepositedCapital: roundUsdt(totalDepositedCapital),
     totalCoins: Number(u.total_coins) || 0,
@@ -2222,7 +2132,7 @@ export async function getAdminDashboardStats() {
     totalReferralBonus: roundUsdt(u.total_referral_bonus),
     activeStarters: Number(u.active_starters) || 0,
     vipUsers: Number(u.vip_users) || 0,
-    multiBannedUsers: Number(u.multi_banned_users) || 0,
+    multiBannedUsers: 0,
     manualBannedUsers: Number(u.manual_banned_users) || 0,
     totalRefers: Number(u.total_refers) || 0,
     autoPaymentEnabled: autoPay,
@@ -2723,26 +2633,14 @@ export async function toggleUserBanAdmin(telegramId) {
   await initDb();
   const res = await pool.query(
     `UPDATE users
-     SET is_banned = CASE
-           WHEN is_banned = TRUE OR (multi_banned = TRUE AND multi_unbanned = FALSE) THEN FALSE
-           ELSE TRUE
-         END,
-         multi_banned = CASE
-           WHEN is_banned = TRUE OR (multi_banned = TRUE AND multi_unbanned = FALSE) THEN FALSE
-           ELSE multi_banned
-         END,
-         multi_unbanned = CASE
-           WHEN is_banned = TRUE OR (multi_banned = TRUE AND multi_unbanned = FALSE) THEN TRUE
-           ELSE FALSE
-         END,
+     SET is_banned = NOT is_banned,
          updated_at = NOW()
      WHERE telegram_id = $1
-     RETURNING is_banned, multi_banned, multi_unbanned`,
+     RETURNING is_banned`,
     [String(telegramId)],
   );
   if (res.rows.length === 0) throw new Error("User not found");
-  const r = res.rows[0];
-  return Boolean(r.is_banned) || (Boolean(r.multi_banned) && !Boolean(r.multi_unbanned));
+  return Boolean(res.rows[0].is_banned);
 }
 
 export async function getWithdrawalNotificationData(txId, extra = {}) {
@@ -2790,7 +2688,7 @@ export async function getWithdrawalNotificationData(txId, extra = {}) {
     telegramId: r.telegram_id,
     firstName: r.first_name || r.username || `User ${r.telegram_id}`,
     username: r.username || null,
-    isBanned: Boolean(r.is_banned) || (Boolean(r.multi_banned) && !Boolean(r.multi_unbanned)),
+    isBanned: Boolean(r.is_banned),
     remainingBalanceUsdt: roundUsdt(r.total_balance_usdt),
     dailyYieldUsd,
     totalWithdrawnUsdt: roundUsdt(r.total_withdrawn_usdt),

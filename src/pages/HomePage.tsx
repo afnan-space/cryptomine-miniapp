@@ -10,7 +10,6 @@ import UpgradeBanner from "../components/UpgradeBanner";
 import { MINERS } from "../config/miners";
 import { MINING_DATA } from "../config/appData";
 import {
-  MultiAccountError,
   buyMinerApi,
   collectMiningApi,
   creditDepositApi,
@@ -32,7 +31,6 @@ const MinersPage = lazy(() => import("./MinersPage"));
 const TasksPage = lazy(() => import("./TasksPage"));
 const EarnPage = lazy(() => import("./EarnPage"));
 const WalletPage = lazy(() => import("./WalletPage"));
-const MultiAccountGate = lazy(() => import("./MultiAccountGate"));
 
 /** Simple self-hinting toast; no external dependencies. */
 function useToast() {
@@ -93,7 +91,6 @@ export default function HomePage() {
   const [ownedLevels, setOwnedLevels] = useState<Record<string, number>>({});
   /** Opened mystery gift boxes: box id → reward entry. */
   const [openedBoxes, setOpenedBoxes] = useState<Record<string, OpenedBoxEntry>>({});
-  const [multiAccountBlocked, setMultiAccountBlocked] = useState<boolean>(false);
 
   const applyHydratedState = useCallback((state: HydratedUserState) => {
     if (!state?.user) return;
@@ -142,10 +139,6 @@ export default function HomePage() {
           if (!cancelled) applyHydratedState(state);
         })
         .catch((err) => {
-          if (!cancelled && err instanceof MultiAccountError) {
-            setMultiAccountBlocked(true);
-            return;
-          }
           console.warn("Neon DB sync fallback:", err);
         });
     };
@@ -261,14 +254,6 @@ export default function HomePage() {
       .then(({ state }) => applyHydratedState(state))
       .catch(() => {});
   }, [user.telegramId, applyHydratedState]);
-
-  if (multiAccountBlocked) {
-    return (
-      <Suspense fallback={null}>
-        <MultiAccountGate telegramId={user.telegramId} />
-      </Suspense>
-    );
-  }
 
   return (
     <div className="relative min-h-dvh">
