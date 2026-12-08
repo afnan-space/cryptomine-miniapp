@@ -22,6 +22,7 @@ import {
   openGiftBox,
   pool,
   processMiningAndBalanceAlerts,
+  reactivateLatestDepositSessionDb,
   reconcilePendingDepositsSweep,
   resetOpenedBoxes,
   saveDepositSessionDb,
@@ -93,21 +94,21 @@ const RELAY_COIN_CONFIG = {
   usdt: {
     originChainId: 56,
     originCurrency: "0x55d398326f99059ff775485246999027b3197955",
-    amount: "3000000000000000000",
+    amounts: ["3000000000000000000", "5000000000000000000", "10000000000000000000"],
     originUser: TREASURY_EVM_ADDRESS,
     refundTo: TREASURY_EVM_ADDRESS,
   },
   ton: {
     originChainId: 224235520,
     originCurrency: "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
-    amount: "4500000000",
+    amounts: ["4500000000", "6000000000", "10000000000"],
     originUser: "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
     refundTo: TREASURY_TON_ADDRESS,
   },
   bnb: {
     originChainId: 56,
     originCurrency: "0x0000000000000000000000000000000000000000",
-    amount: "10000000000000000",
+    amounts: ["10000000000000000", "20000000000000000", "50000000000000000"],
     originUser: TREASURY_EVM_ADDRESS,
     refundTo: TREASURY_EVM_ADDRESS,
   },
@@ -163,7 +164,7 @@ function verifyTelegramInitData(initDataRaw) {
 
   const authDate = Number(params.get("auth_date") || 0);
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!authDate || Math.abs(nowSec - authDate) > 86400) {
+  if (!authDate || Math.abs(nowSec - authDate) > 7 * 86400) {
     return null;
   }
 
@@ -441,35 +442,54 @@ const server = createServer(async (req, res) => {
           }).catch(() => {});
         }
 
-        const relayRes = await fetchRelayJson(RELAY_QUOTE_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-api-key": relayApiKey,
-          },
-          body: JSON.stringify({
-            user: cfg.originUser,
-            recipient: TREASURY_EVM_ADDRESS,
-            originChainId: cfg.originChainId,
-            destinationChainId: BSC_CHAIN_ID,
-            originCurrency: cfg.originCurrency,
-            destinationCurrency: BSC_USDT_ADDRESS,
-            amount: cfg.amount,
-            tradeType: "EXACT_INPUT",
-            useDepositAddress: true,
-            refundTo: cfg.refundTo,
-          }),
-        });
-
-        const data = relayRes.data;
-        if (!relayRes.ok || !data) {
-          const err = new Error(data?.message || "Failed to generate deposit address");
-          err.statusCode = 502;
-          throw err;
+        let data = null;
+        let lastErrMsg = "Failed to generate deposit address";
+        for (const amount of cfg.amounts) {
+          try {
+            const relayRes = await fetchRelayJson(RELAY_QUOTE_URL, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-api-key": relayApiKey,
+              },
+              body: JSON.stringify({
+                user: cfg.originUser,
+                recipient: TREASURY_EVM_ADDRESS,
+                originChainId: cfg.originChainId,
+                destinationChainId: BSC_CHAIN_ID,
+                originCurrency: cfg.originCurrency,
+                destinationCurrency: BSC_USDT_ADDRESS,
+                amount,
+                tradeType: "EXACT_INPUT",
+                useDepositAddress: true,
+                refundTo: cfg.refundTo,
+              }),
+            });
+            if (relayRes.ok && relayRes.data?.steps?.[0]?.depositAddress) {
+              data = relayRes.data;
+              break;
+            }
+            if (relayRes.data?.message) {
+              lastErrMsg = relayRes.data.message;
+            }
+          } catch (attemptErr) {
+            if (attemptErr instanceof Error) {
+              lastErrMsg = attemptErr.message;
+            }
+          }
         }
+
         const depositAddress = data?.steps?.[0]?.depositAddress;
         if (!depositAddress) {
-          const err = new Error("Relay did not return a deposit address");
+          const reactivated = await reactivateLatestDepositSessionDb({
+            telegramId: authTelegramId,
+            coinId,
+            ttlMs: RELAY_DEPOSIT_TTL_MS,
+          }).catch(() => null);
+          if (reactivated) {
+            return reactivated;
+          }
+          const err = new Error(lastErrMsg || "Failed to generate deposit address");
           err.statusCode = 502;
           throw err;
         }

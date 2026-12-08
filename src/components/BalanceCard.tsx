@@ -45,12 +45,21 @@ function BalanceCardInner({
     const ratePerSec = dailyYieldUsd / 86400;
     const anchorMs = syncedAtMs > 0 ? syncedAtMs : Date.now();
     const endMs = cycleEndsAt ? new Date(cycleEndsAt).getTime() : null;
+    const minTargetMs =
+      dailyYieldUsd > balanceUsdt && ratePerSec > 0
+        ? anchorMs + ((dailyYieldUsd - balanceUsdt) / ratePerSec) * 1000
+        : anchorMs;
+    const targetEndMs = endMs ? Math.max(endMs, minTargetMs) : null;
 
     const updateTick = () => {
       const nowMs = Date.now();
-      const effectiveNow = endMs ? Math.min(nowMs, endMs) : nowMs;
+      const effectiveNow = targetEndMs ? Math.min(nowMs, targetEndMs) : nowMs;
       const elapsedSec = Math.max(0, (effectiveNow - anchorMs) / 1000);
-      setLiveBalance(Math.round((balanceUsdt + elapsedSec * ratePerSec) * 100000000) / 100000000);
+      let nextVal = balanceUsdt + elapsedSec * ratePerSec;
+      if (targetEndMs && nowMs >= targetEndMs && nextVal < dailyYieldUsd) {
+        nextVal = dailyYieldUsd;
+      }
+      setLiveBalance(Math.round(nextVal * 100000000) / 100000000);
     };
 
     updateTick();
@@ -61,7 +70,7 @@ function BalanceCardInner({
   const formattedBalance = formatUsdt(liveBalance, 8);
   const displayDaily = miningStarted ? dailyYieldUsd : 0;
   const previewStartDaily = 0.01 + coins * 0.00005;
-  const canClaim = liveBalance >= MIN_CLAIM_USDT;
+  const canClaim = liveBalance >= MIN_CLAIM_USDT - 1e-8;
 
   return (
     <section className="relative z-20 mx-3 mt-1">

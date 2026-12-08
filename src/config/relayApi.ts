@@ -128,7 +128,7 @@ export async function fetchRelayDepositAddress(
   }
 
   let lastErr: Error | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
@@ -145,10 +145,10 @@ export async function fetchRelayDepositAddress(
       });
 
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
+      if (!response.ok || !data?.depositAddress) {
         const msg = data?.error || "Failed to generate deposit address";
-        if (response.status >= 500 && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 400));
+        if ((response.status === 429 || response.status >= 500 || !data?.depositAddress) && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
           continue;
         }
         throw new Error(msg);
@@ -168,8 +168,8 @@ export async function fetchRelayDepositAddress(
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") throw err;
       lastErr = err instanceof Error ? err : new Error("Failed to generate deposit address");
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 400));
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
         continue;
       }
     }

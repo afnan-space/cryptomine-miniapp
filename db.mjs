@@ -305,34 +305,52 @@ function computeMiningRate(ownedMiners, miningStarted = false, miningExpiresAt =
 }
 
 /**
- * Computes mined USDT accrued up to min(now, mining_cycle_ends_at) so every 24h cycle
- * stops earning at exactly 24 hours and resumes only after the user taps Claim.
+ * Computes mined USDT accrued up to min(now, cycleEnd), extending cycleEnd if needed
+ * so a cycle never stops before reaching the full daily yield (e.g. 0.01$).
  */
+function roundMinedPrecision(val) {
+  return Math.round((Number(val) || 0) * 10000000000) / 10000000000;
+}
+
 function computeCycleAccrual(row, nowMs = Date.now()) {
   const hasPaid = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
   const isActive = Boolean(row.mining_started) || hasPaid;
-  const rate = computeMiningRate(
+  const daily = computeDailyYieldUsd(
     row.owned_miners,
     row.mining_started,
     row.mining_expires_at,
     row.coins,
   );
-  const baseMined = roundMined(row.mined_usdt);
+  const rate = daily > 0 ? daily / 86400 : 0;
+  const baseMined = Math.max(0, Number(row.mined_usdt) || 0);
   if (!isActive || rate <= 0) {
-    return { accrued: baseMined, rate, cycleEndsMs: null, cycleCompleted: false };
+    return {
+      accrued: roundMinedPrecision(baseMined),
+      rate,
+      daily,
+      cycleEndsMs: null,
+      cycleCompleted: false,
+    };
   }
   const lastMs = new Date(row.last_mined_at || nowMs).getTime();
-  const cycleEndsMs = row.mining_cycle_ends_at
+  const rawCycleEndsMs = row.mining_cycle_ends_at
     ? new Date(row.mining_cycle_ends_at).getTime()
     : nowMs + 86400 * 1000;
+  const msToReachDaily = daily > baseMined ? ((daily - baseMined) / rate) * 1000 : 0;
+  const cycleEndsMs = Math.max(rawCycleEndsMs, lastMs + msToReachDaily);
   const effectiveEndMs = Math.min(nowMs, cycleEndsMs);
   const elapsedSec = Math.max(0, (effectiveEndMs - lastMs) / 1000);
-  const accrued = roundMined(baseMined + elapsedSec * rate);
+  let accrued = baseMined + elapsedSec * rate;
+  const cycleCompleted = nowMs >= cycleEndsMs;
+  if (cycleCompleted && accrued < daily) {
+    accrued = daily;
+  }
   return {
-    accrued,
+    accrued: roundMinedPrecision(accrued),
     rate,
+    daily,
     cycleEndsMs,
-    cycleCompleted: nowMs >= cycleEndsMs,
+    cycleCompleted,
   };
 }
 
@@ -640,7 +658,8 @@ export async function syncUser({
 
     if (!justCreated) {
       const row = existing.rows[0];
-      const { accrued, rate } = computeCycleAccrual(row);
+      const nowMs = Date.now();
+      const { accrued, rate, cycleEndsMs } = computeCycleAccrual(row, nowMs);
 
       const updated = await client.query(
         `UPDATE users
@@ -650,18 +669,31 @@ export async function syncUser({
              mined_usdt = $4,
              mining_rate_per_sec = $5,
              mining_cycle_ends_at = CASE
+               WHEN $11::double precision IS NOT NULL THEN to_timestamp($11::double precision / 1000.0)
                WHEN (mining_started = TRUE OR owned_miners != '{}'::jsonb) AND mining_cycle_ends_at IS NULL
-                 THEN NOW() + INTERVAL '24 hours'
+                 THEN to_timestamp(($10::double precision + 86400000.0) / 1000.0)
                ELSE mining_cycle_ends_at
              END,
              is_telegram_premium = CASE WHEN $7::boolean IS TRUE THEN TRUE ELSE is_telegram_premium END,
              device_id = COALESCE($8, device_id),
              last_ip = COALESCE($9, last_ip),
-             last_mined_at = NOW(),
+             last_mined_at = to_timestamp($10::double precision / 1000.0),
              updated_at = NOW()
          WHERE telegram_id = $6
          RETURNING *`,
-        [cleanUsername, firstName, photoUrl, accrued, rate, uid, Boolean(isPremium), cleanDev, cleanIp],
+        [
+          cleanUsername,
+          firstName,
+          photoUrl,
+          accrued,
+          rate,
+          uid,
+          Boolean(isPremium),
+          cleanDev,
+          cleanIp,
+          nowMs,
+          cycleEndsMs,
+        ],
       );
       userRow = updated.rows[0];
     }
@@ -759,6 +791,7 @@ export async function getHydratedUserState(telegramId, preloadedUserRow = null) 
     u.mining_expires_at,
     u.coins,
   );
+  const accrualPreview = computeCycleAccrual(u);
 
   return {
     user: {
@@ -768,12 +801,14 @@ export async function getHydratedUserState(telegramId, preloadedUserRow = null) 
       photoUrl: u.photo_url,
       totalBalanceUsdt: roundUsdt(u.total_balance_usdt),
       depositBalanceUsdt: roundUsdt(u.deposit_balance_usdt),
-      minedUsdt: roundMined(u.mined_usdt),
+      minedUsdt: roundMined(accrualPreview.accrued),
       miningRatePerSec: dailyYieldUsd > 0 ? dailyYieldUsd / 86400 : 0,
       dailyYieldUsd,
       miningStarted: Boolean(u.mining_started) || Object.values(u.owned_miners || {}).some((v) => Number(v) > 0),
       miningExpiresAt: u.mining_expires_at || null,
-      miningCycleEndsAt: u.mining_cycle_ends_at || null,
+      miningCycleEndsAt: accrualPreview.cycleEndsMs
+        ? new Date(accrualPreview.cycleEndsMs).toISOString()
+        : u.mining_cycle_ends_at || null,
       coins: Number(u.coins) || 0,
       giftBoxesAvailable: Number(u.gift_boxes_available) || 0,
       openedBoxes: u.opened_boxes || {},
@@ -888,7 +923,10 @@ export async function collectMining(telegramId) {
 
     const nowMs = Date.now();
     const { accrued } = computeCycleAccrual(row, nowMs);
-    const collected = accrued;
+    let collected = roundMined(accrued);
+    if (collected + 1e-8 >= 0.01 && collected < 0.01) {
+      collected = 0.01;
+    }
     if (collected < 0.01) {
       throw new Error("Minimum claim is 0.01$");
     }
@@ -907,13 +945,13 @@ export async function collectMining(telegramId) {
            mined_usdt = 0,
            mining_started = TRUE,
            mining_rate_per_sec = $2,
-           mining_cycle_ends_at = NOW() + INTERVAL '24 hours',
+           mining_cycle_ends_at = to_timestamp(($4::double precision + 86400000.0) / 1000.0),
            claim_available_notified = FALSE,
            mining_stopped_notified = FALSE,
-           last_mined_at = NOW(),
+           last_mined_at = to_timestamp($4::double precision / 1000.0),
            updated_at = NOW()
        WHERE telegram_id = $3`,
-      [newBalance, nextRate, uid],
+      [newBalance, nextRate, uid, nowMs],
     );
 
     if (collected > 0) {
@@ -1168,13 +1206,13 @@ export const RELAY_COIN_META = {
 /**
  * Calls Relay API with automatic timeout, safe JSON parsing, and retries on transient 429/5xx/network errors.
  */
-export async function fetchRelayJson(url, options = {}, retries = 2) {
+export async function fetchRelayJson(url, options = {}, retries = 3) {
   let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const resp = await fetch(url, {
         ...options,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(15_000),
       });
       const rawText = await resp.text();
       let data = null;
@@ -1187,14 +1225,14 @@ export async function fetchRelayJson(url, options = {}, retries = 2) {
       }
       const isTransient = resp.status === 429 || resp.status >= 500;
       if (isTransient && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         continue;
       }
       return { ok: resp.ok, status: resp.status, data, rawText };
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         continue;
       }
     }
@@ -1694,6 +1732,40 @@ export async function getActiveDepositSessionDb({ telegramId, coinId }) {
   };
 }
 
+export async function reactivateLatestDepositSessionDb({ telegramId, coinId, ttlMs = 10 * 60 * 1000 }) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const cid = String(coinId).toLowerCase();
+  const now = Date.now();
+  const nextExpires = now + ttlMs;
+  const res = await pool.query(
+    `UPDATE deposit_sessions
+     SET status = 'waiting',
+         expires_at = to_timestamp($3::double precision / 1000.0)
+     WHERE id = (
+       SELECT id FROM deposit_sessions
+       WHERE telegram_id = $1
+         AND coin_id = $2
+         AND status IN ('waiting', 'pending', 'expired')
+         AND created_at > NOW() - INTERVAL '48 hours'
+       ORDER BY created_at DESC
+       LIMIT 1
+     )
+     RETURNING deposit_address, request_id, check_endpoint, quoted_amount_usd, expires_at, created_at`,
+    [uid, cid, nextExpires],
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    depositAddress: r.deposit_address,
+    requestId: r.request_id,
+    checkEndpoint: r.check_endpoint,
+    quotedAmountUsd: Number(r.quoted_amount_usd) || 3,
+    createdAt: now,
+    expiresAt: nextExpires,
+  };
+}
+
 export async function reconcileUserRecentDeposits(telegramId) {
   await initDb();
   if (!process.env.RELAY_API_KEY) return;
@@ -1874,9 +1946,9 @@ export async function submitWithdraw({
     const newWithdrawn = roundUsdt(Number(row.total_withdrawn_usdt) + withdrawAmount);
     await client.query(
       `UPDATE users
-       SET total_balance_usdt = $1,
-           total_withdrawn_usdt = $2,
-           wd_available_notified = CASE WHEN $1 < 0.1 THEN FALSE ELSE wd_available_notified END,
+       SET total_balance_usdt = $1::double precision,
+           total_withdrawn_usdt = $2::double precision,
+           wd_available_notified = CASE WHEN $1::double precision < 0.1 THEN FALSE ELSE wd_available_notified END,
            updated_at = NOW()
        WHERE telegram_id = $3`,
       [remainingBalance, newWithdrawn, uid],

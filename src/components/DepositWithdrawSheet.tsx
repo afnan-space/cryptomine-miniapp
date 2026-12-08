@@ -137,9 +137,15 @@ export default function DepositWithdrawSheet({
   const [depositLoading, setDepositLoading] = useState(false);
   const [depositError, setDepositError] = useState<string | null>(null);
   const [depositRetryKey, setDepositRetryKey] = useState(0);
-  const [depositForceNew, setDepositForceNew] = useState(false);
+  const forceNewRef = useRef(false);
   const [manualChecking, setManualChecking] = useState(false);
   const manualPollRef = useRef<(() => Promise<void>) | null>(null);
+  const onDepositCreditedRef = useRef(onDepositCredited);
+  const onNotifyRef = useRef(onNotify);
+  const onCloseRef = useRef(onClose);
+  onDepositCreditedRef.current = onDepositCredited;
+  onNotifyRef.current = onNotify;
+  onCloseRef.current = onClose;
 
   const [withdrawAmount, setWithdrawAmount] = useState("");
   const [withdrawAddress, setWithdrawAddress] = useState("");
@@ -154,6 +160,10 @@ export default function DepositWithdrawSheet({
       setSheetStep(1);
       setSheetPhase("up");
       setWithdrawAmount("");
+      setDepositError(null);
+      setDepositStatus("waiting");
+      setDepositLoading(false);
+      forceNewRef.current = false;
     }
   }, [mode]);
 
@@ -170,6 +180,11 @@ export default function DepositWithdrawSheet({
     }
 
     const controller = new AbortController();
+    let autoRetryTimer: number | null = null;
+    let autoRetriesLeft = 4;
+    const useForceNew = forceNewRef.current;
+    forceNewRef.current = false;
+
     setDepositLoading(true);
     setDepositError(null);
     setDepositAddress("");
@@ -179,50 +194,64 @@ export default function DepositWithdrawSheet({
     setDepositRemainingSec(0);
     setDepositStatus("waiting");
 
-    fetchRelayDepositAddress(selectedCoin.id, controller.signal, {
-      telegramId,
-      forceNew: depositForceNew,
-    })
-      .then(async ({ depositAddress: addr, checkEndpoint, quotedAmountUsd, expiresAt }) => {
-        if (controller.signal.aborted) return;
-        setDepositForceNew(false);
-        const remainingMs = expiresAt - Date.now();
-        if (remainingMs <= 0) {
-          clearRelayDepositSession(selectedCoin.id, telegramId);
-          if (telegramId) {
-            expireDepositSessionApi({
-              telegramId,
-              coinId: selectedCoin.id,
-              depositAddress: addr,
-            }).catch(() => {});
-          }
-          setDepositStatus("expired");
-          setDepositLoading(false);
-          return;
-        }
-        const qr = await QRCode.toDataURL(addr, {
-          width: 240,
-          margin: 1,
-          color: { dark: "#0f172a", light: "#f8fafc" },
-        });
-        if (controller.signal.aborted) return;
-        setDepositAddress(addr);
-        setDepositQrUrl(qr);
-        setDepositCheckEndpoint(checkEndpoint ?? "");
-        setDepositQuotedUsd(quotedAmountUsd);
-        setDepositExpiresAt(expiresAt);
-        setDepositRemainingSec(Math.ceil(remainingMs / 1000));
-        setDepositLoading(false);
+    const loadAddress = (forceNewFlag: boolean) => {
+      fetchRelayDepositAddress(selectedCoin.id, controller.signal, {
+        telegramId,
+        forceNew: forceNewFlag,
       })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setDepositForceNew(false);
-        setDepositError(err instanceof Error ? err.message : "Failed to load deposit address");
-        setDepositLoading(false);
-      });
+        .then(async ({ depositAddress: addr, checkEndpoint, quotedAmountUsd, expiresAt }) => {
+          if (controller.signal.aborted) return;
+          const remainingMs = expiresAt - Date.now();
+          if (remainingMs <= 0) {
+            clearRelayDepositSession(selectedCoin.id, telegramId);
+            if (telegramId) {
+              expireDepositSessionApi({
+                telegramId,
+                coinId: selectedCoin.id,
+                depositAddress: addr,
+              }).catch(() => {});
+            }
+            setDepositStatus("expired");
+            setDepositLoading(false);
+            return;
+          }
+          const qr = await QRCode.toDataURL(addr, {
+            width: 240,
+            margin: 1,
+            color: { dark: "#0f172a", light: "#f8fafc" },
+          });
+          if (controller.signal.aborted) return;
+          setDepositAddress(addr);
+          setDepositQrUrl(qr);
+          setDepositCheckEndpoint(checkEndpoint ?? "");
+          setDepositQuotedUsd(quotedAmountUsd);
+          setDepositExpiresAt(expiresAt);
+          setDepositRemainingSec(Math.ceil(remainingMs / 1000));
+          setDepositLoading(false);
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          if (autoRetriesLeft > 0) {
+            autoRetriesLeft -= 1;
+            autoRetryTimer = window.setTimeout(() => {
+              if (!controller.signal.aborted) {
+                loadAddress(false);
+              }
+            }, 2200);
+            return;
+          }
+          setDepositError(err instanceof Error ? err.message : "Failed to load deposit address");
+          setDepositLoading(false);
+        });
+    };
 
-    return () => controller.abort();
-  }, [mode, sheetStep, selectedCoin.id, depositRetryKey, depositForceNew, telegramId]);
+    loadAddress(useForceNew);
+
+    return () => {
+      if (autoRetryTimer) window.clearTimeout(autoRetryTimer);
+      controller.abort();
+    };
+  }, [mode, sheetStep, selectedCoin.id, depositRetryKey, telegramId]);
 
   // 10-minute expiry countdown
   useEffect(() => {
@@ -292,7 +321,7 @@ export default function DepositWithdrawSheet({
       setSheetPhase("down");
       if (timerRef.current) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(() => {
-        onClose();
+        onCloseRef.current();
         setSheetStep(1);
         setSheetPhase("up");
       }, 220);
@@ -347,8 +376,8 @@ export default function DepositWithdrawSheet({
           const amountToAdd =
             Math.round((res.amountUsd ?? depositQuotedUsd) * 100000) / 100000;
 
-          if (onDepositCredited) {
-            await onDepositCredited({
+          if (onDepositCreditedRef.current) {
+            await onDepositCreditedRef.current({
               amountUsdt: amountToAdd,
               coinSymbol: selectedCoin.symbol,
               network: selectedCoin.network,
@@ -359,7 +388,7 @@ export default function DepositWithdrawSheet({
           credited = true;
           setDepositStatus("success");
           clearRelayDepositSession(selectedCoin.id, telegramId);
-          onNotify?.(`+${amountToAdd.toFixed(2)} USDT deposited!`);
+          onNotifyRef.current?.(`+${amountToAdd.toFixed(2)} USDT deposited!`);
           closeAnimated();
         }
       } catch {
@@ -401,9 +430,6 @@ export default function DepositWithdrawSheet({
     selectedCoin.symbol,
     selectedCoin.network,
     telegramId,
-    onDepositCredited,
-    onNotify,
-    onClose,
   ]);
 
   // Explicitly render Cloudflare Turnstile widget on Withdraw Step 2
@@ -740,7 +766,7 @@ export default function DepositWithdrawSheet({
                     <button
                       type="button"
                       onClick={() => {
-                        setDepositForceNew(true);
+                        forceNewRef.current = true;
                         setDepositRetryKey((k) => k + 1);
                       }}
                       className="mt-1 rounded-2xl bg-gradient-to-b from-[#2f8bff] to-[#1468e8] px-5 py-2.5 text-xs font-bold text-white shadow-[0_4px_14px_rgba(29,123,245,0.28)] hover:brightness-110 active:scale-95 cursor-pointer"
