@@ -15,6 +15,7 @@ import { MINING_DATA, formatUsdt } from "../config/appData";
 import {
   fetchLivePayoutsApi,
   type DbTransactionItem,
+  type HydratedUserState,
   type LivePayoutItem,
 } from "../config/api";
 import { openTelegramLink } from "../telegram/useTelegram";
@@ -97,6 +98,7 @@ interface WalletPageProps {
     coinSymbol: string;
     network: string;
     depositAddress?: string;
+    state?: HydratedUserState;
   }) => Promise<void> | void;
   onWithdrawSubmitted?: (payload: {
     coinSymbol: string;

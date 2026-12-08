@@ -359,6 +359,10 @@ export default function HomePage() {
                   subView={walletSubView}
                   onSubViewChange={setWalletSubView}
                   onDepositCredited={async (payload) => {
+                    if (payload.state) {
+                      applyHydratedState(payload.state);
+                      return;
+                    }
                     const { state } = await creditDepositApi({
                       telegramId: user.telegramId,
                       ...payload,
@@ -391,11 +395,15 @@ export default function HomePage() {
         telegramId={user.telegramId}
         balanceUsdt={walletBalanceUsdt}
         onDepositCredited={async (payload) => {
-          const { state } = await creditDepositApi({
-            telegramId: user.telegramId,
-            ...payload,
-          });
-          applyHydratedState(state);
+          if (payload.state) {
+            applyHydratedState(payload.state);
+          } else {
+            const { state } = await creditDepositApi({
+              telegramId: user.telegramId,
+              ...payload,
+            });
+            applyHydratedState(state);
+          }
           setWalletSubView(null);
           setActiveTab("wallet");
         }}

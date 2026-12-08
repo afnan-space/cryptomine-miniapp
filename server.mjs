@@ -8,16 +8,21 @@ import {
   sendUserWithdrawalReceipt,
 } from "./receipt-generator.mjs";
 import {
+  TREASURY_EVM_ADDRESS,
   assertDeviceIpAllowed,
   buyMiner,
+  checkAndCreditRelaySession,
   collectMining,
   expireDepositSessionDb,
+  fetchRelayJson,
+  getActiveDepositSessionDb,
   getRecentCompletedPayouts,
   initDb,
   markNotificationsRead,
   openGiftBox,
   pool,
   processMiningAndBalanceAlerts,
+  reconcilePendingDepositsSweep,
   resetOpenedBoxes,
   saveDepositSessionDb,
   startStarterMining,
@@ -29,10 +34,13 @@ import {
 const PORT = Number(process.env.API_PORT || 3001);
 
 const RELAY_QUOTE_URL = "https://api.relay.link/quote/v2";
-const TREASURY_EVM_ADDRESS = "0x3e7e5beeaefa098367bf2c9d6bfd03f3b14b9542";
-const BASE_CHAIN_ID = 8453;
-const BASE_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+const TREASURY_TON_ADDRESS =
+  String(process.env.TREASURY_TON_ADDRESS || "").trim() ||
+  "0:0000000000000000000000000000000000000000000000000000000000000001";
+const BSC_CHAIN_ID = 56;
+const BSC_USDT_ADDRESS = "0x55d398326f99059ff775485246999027b3197955";
 const RELAY_DEPOSIT_TTL_MS = 10 * 60 * 1000;
+const quoteInFlight = new Map();
 
 let livePayoutsCache = { data: null, fetchedAt: 0 };
 const LIVE_PAYOUTS_CACHE_MS = 15_000;
@@ -87,18 +95,21 @@ const RELAY_COIN_CONFIG = {
     originCurrency: "0x55d398326f99059ff775485246999027b3197955",
     amount: "3000000000000000000",
     originUser: TREASURY_EVM_ADDRESS,
+    refundTo: TREASURY_EVM_ADDRESS,
   },
   ton: {
     originChainId: 224235520,
     originCurrency: "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
-    amount: "1000000000",
+    amount: "4500000000",
     originUser: "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
+    refundTo: TREASURY_TON_ADDRESS,
   },
   bnb: {
     originChainId: 56,
     originCurrency: "0x0000000000000000000000000000000000000000",
     amount: "10000000000000000",
     originUser: TREASURY_EVM_ADDRESS,
+    refundTo: TREASURY_EVM_ADDRESS,
   },
 };
 
@@ -401,6 +412,7 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/relay/quote") {
       const coinId = String(body.coinId || "").toLowerCase();
+      const forceNew = Boolean(body.forceNew);
       const cfg = RELAY_COIN_CONFIG[coinId];
       if (!cfg) {
         sendJson(res, 400, { error: "Unsupported deposit coin" });
@@ -412,91 +424,152 @@ const server = createServer(async (req, res) => {
         return;
       }
 
-      const response = await fetch(RELAY_QUOTE_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": relayApiKey,
-        },
-        body: JSON.stringify({
-          user: cfg.originUser,
-          recipient: TREASURY_EVM_ADDRESS,
-          originChainId: cfg.originChainId,
-          destinationChainId: BASE_CHAIN_ID,
-          originCurrency: cfg.originCurrency,
-          destinationCurrency: BASE_USDC_ADDRESS,
-          amount: cfg.amount,
-          tradeType: "EXACT_INPUT",
-          useDepositAddress: true,
-          refundTo: cfg.originUser,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        sendJson(res, 502, { error: data?.message || "Failed to generate deposit address" });
-        return;
-      }
-      const depositAddress = data?.steps?.[0]?.depositAddress;
-      if (!depositAddress) {
-        sendJson(res, 502, { error: "Relay did not return a deposit address" });
-        return;
-      }
-      const checkEndpoint =
-        data?.steps?.[0]?.items?.[0]?.check?.endpoint ??
-        (data?.requestId ? `/intents/status/v3?requestId=${data.requestId}` : undefined);
-      const parsedUsd = parseFloat(data?.details?.currencyOut?.amountUsd ?? "");
-      const quotedAmountUsd = Number.isFinite(parsedUsd) && parsedUsd > 0 ? parsedUsd : 3;
-      const createdAt = Date.now();
-      const expiresAt = createdAt + RELAY_DEPOSIT_TTL_MS;
+      const lockKey = `${authTelegramId}:${coinId}`;
+      const runQuote = async () => {
+        if (!forceNew) {
+          const existing = await getActiveDepositSessionDb({
+            telegramId: authTelegramId,
+            coinId,
+          });
+          if (existing) {
+            return existing;
+          }
+        } else {
+          await expireDepositSessionDb({
+            telegramId: authTelegramId,
+            coinId,
+          }).catch(() => {});
+        }
 
-      await saveDepositSessionDb({
-        telegramId: authTelegramId,
-        coinId,
-        depositAddress,
-        requestId: data?.requestId ?? null,
-        checkEndpoint: checkEndpoint ?? null,
-        quotedAmountUsd,
-        expiresAt,
-      });
+        const relayRes = await fetchRelayJson(RELAY_QUOTE_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": relayApiKey,
+          },
+          body: JSON.stringify({
+            user: cfg.originUser,
+            recipient: TREASURY_EVM_ADDRESS,
+            originChainId: cfg.originChainId,
+            destinationChainId: BSC_CHAIN_ID,
+            originCurrency: cfg.originCurrency,
+            destinationCurrency: BSC_USDT_ADDRESS,
+            amount: cfg.amount,
+            tradeType: "EXACT_INPUT",
+            useDepositAddress: true,
+            refundTo: cfg.refundTo,
+          }),
+        });
 
-      sendJson(res, 200, {
-        depositAddress,
-        requestId: data?.requestId,
-        checkEndpoint,
-        quotedAmountUsd,
-        createdAt,
-        expiresAt,
-      });
+        const data = relayRes.data;
+        if (!relayRes.ok || !data) {
+          const err = new Error(data?.message || "Failed to generate deposit address");
+          err.statusCode = 502;
+          throw err;
+        }
+        const depositAddress = data?.steps?.[0]?.depositAddress;
+        if (!depositAddress) {
+          const err = new Error("Relay did not return a deposit address");
+          err.statusCode = 502;
+          throw err;
+        }
+        const checkEndpoint =
+          data?.steps?.[0]?.items?.[0]?.check?.endpoint ??
+          (data?.requestId ? `/intents/status/v3?requestId=${data.requestId}` : undefined);
+        const parsedUsd = parseFloat(
+          data?.details?.currencyIn?.amountUsd ?? data?.details?.currencyOut?.amountUsd ?? "",
+        );
+        const quotedAmountUsd = Number.isFinite(parsedUsd) && parsedUsd > 0 ? parsedUsd : 3;
+        const createdAt = Date.now();
+        const expiresAt = createdAt + RELAY_DEPOSIT_TTL_MS;
+
+        await saveDepositSessionDb({
+          telegramId: authTelegramId,
+          coinId,
+          depositAddress,
+          requestId: data?.requestId ?? null,
+          checkEndpoint: checkEndpoint ?? null,
+          quotedAmountUsd,
+          expiresAt,
+        });
+
+        return {
+          depositAddress,
+          requestId: data?.requestId,
+          checkEndpoint,
+          quotedAmountUsd,
+          createdAt,
+          expiresAt,
+        };
+      };
+
+      const pendingQuote = !forceNew ? quoteInFlight.get(lockKey) : null;
+      const quotePromise =
+        pendingQuote ||
+        runQuote().finally(() => {
+          if (quoteInFlight.get(lockKey) === quotePromise) {
+            quoteInFlight.delete(lockKey);
+          }
+        });
+      if (!pendingQuote) {
+        quoteInFlight.set(lockKey, quotePromise);
+      }
+
+      try {
+        const result = await quotePromise;
+        sendJson(res, 200, result);
+      } catch (qErr) {
+        sendJson(res, qErr?.statusCode || 502, {
+          error: qErr instanceof Error ? qErr.message : "Failed to generate deposit address",
+        });
+      }
       return;
     }
 
     if (path === "/api/relay/status") {
       const checkEndpoint = String(body.checkEndpoint || "").trim();
-      if (!/^\/intents\/[a-zA-Z0-9_/?=&.-]+$/.test(checkEndpoint) || checkEndpoint.includes("..")) {
+      const depositAddress = String(body.depositAddress || "").trim();
+      if (
+        checkEndpoint &&
+        (!/^\/intents\/[a-zA-Z0-9_/?=&.-]+$/.test(checkEndpoint) || checkEndpoint.includes(".."))
+      ) {
         sendJson(res, 400, { error: "Invalid checkEndpoint" });
         return;
       }
-      const relayApiKey = process.env.RELAY_API_KEY;
-      if (!relayApiKey) {
+      if (!checkEndpoint && !depositAddress) {
+        sendJson(res, 400, { error: "depositAddress or checkEndpoint is required" });
+        return;
+      }
+      if (!process.env.RELAY_API_KEY) {
         sendJson(res, 500, { error: "Payment gateway not configured" });
         return;
       }
-      const response = await fetch(`https://api.relay.link${checkEndpoint}`, {
-        method: "GET",
-        headers: { "x-api-key": relayApiKey },
-      });
-      if (!response.ok) {
-        sendJson(res, 502, { error: "Failed to check deposit status" });
-        return;
+
+      try {
+        const result = await checkAndCreditRelaySession({
+          telegramId: authTelegramId,
+          depositAddress: depositAddress || null,
+          checkEndpoint: checkEndpoint || null,
+          coinId: body.coinId ?? null,
+          coinSymbol: body.coinSymbol ?? null,
+          network: body.network ?? null,
+        });
+        sendJson(res, 200, {
+          status: result.status || "waiting",
+          amountUsd: result.amountUsd,
+          credited: Boolean(result.credited),
+          state: result.state,
+          failReason: result.failReason,
+          transientError: Boolean(result.transientError),
+        });
+      } catch (statusErr) {
+        const msg = statusErr instanceof Error ? statusErr.message : "";
+        if (msg.includes("suspended")) {
+          sendJson(res, 403, { error: msg });
+          return;
+        }
+        sendJson(res, 200, { status: "waiting", transientError: true });
       }
-      const data = await response.json();
-      const rawUsd = parseFloat(
-        data?.details?.currencyOut?.amountUsd ?? data?.outTxs?.[0]?.amountUsd ?? "",
-      );
-      sendJson(res, 200, {
-        status: typeof data?.status === "string" ? data.status : "waiting",
-        amountUsd: Number.isFinite(rawUsd) && rawUsd > 0 ? rawUsd : undefined,
-      });
       return;
     }
 
@@ -659,6 +732,13 @@ initDb()
     server.listen(PORT, "0.0.0.0", () => {
       console.log(`Neon DB API server listening on http://localhost:${PORT}`);
     });
+    // Background sweep for Relay deposits (auto-credits even if user closes Mini App or session expired)
+    setTimeout(() => {
+      reconcilePendingDepositsSweep().catch(() => {});
+    }, 3_000);
+    setInterval(() => {
+      reconcilePendingDepositsSweep().catch(() => {});
+    }, 10_000);
     // Background sweep for 0.01$ claim ready, 24h mining stopped, and 0.10$ withdrawal ready bot SMS
     setTimeout(() => {
       processMiningAndBalanceAlerts().catch(() => {});

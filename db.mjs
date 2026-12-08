@@ -8,6 +8,7 @@ import {
   getHotWalletBalancesRpc,
 } from "./hot-wallet.mjs";
 import {
+  sendDepositCreditedSms,
   sendMiningClaimAvailableSms,
   sendMiningStoppedSms,
   sendReferralJoinedSms,
@@ -207,6 +208,9 @@ export async function initDb() {
         CREATE INDEX IF NOT EXISTS idx_transactions_completed_wd ON transactions(created_at DESC) WHERE type = 'withdraw' AND status = 'Completed';
         CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_tx_ref_unique ON transactions(tx_ref) WHERE tx_ref IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_deposit_sessions_user ON deposit_sessions(telegram_id, coin_id, expires_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_deposit_sessions_reconcile
+          ON deposit_sessions(status, created_at DESC)
+          WHERE status IN ('waiting', 'pending', 'expired');
         CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(telegram_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_users_created_desc ON users(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
@@ -773,8 +777,9 @@ export async function syncUser({
     if (!justCreated) {
       maybeNotifyUserMiningStatus(userRow).catch(() => {});
     }
+    await reconcileUserRecentDeposits(uid).catch(() => {});
 
-    return await getHydratedUserState(uid, userRow);
+    return await getHydratedUserState(uid);
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -1243,6 +1248,85 @@ export async function resetOpenedBoxes(telegramId) {
   return await getHydratedUserState(uid);
 }
 
+export const TREASURY_EVM_ADDRESS = "0x3e7e5beeaefa098367bf2c9d6bfd03f3b14b9542";
+
+export const RELAY_COIN_META = {
+  usdt: { coinSymbol: "USDT", network: "BEP20" },
+  ton: { coinSymbol: "TON", network: "TON Network" },
+  bnb: { coinSymbol: "BNB", network: "BEP20" },
+};
+
+/**
+ * Calls Relay API with automatic timeout, safe JSON parsing, and retries on transient 429/5xx/network errors.
+ */
+export async function fetchRelayJson(url, options = {}, retries = 2) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(10_000),
+      });
+      const rawText = await resp.text();
+      let data = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
+      const isTransient = resp.status === 429 || resp.status >= 500;
+      if (isTransient && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        continue;
+      }
+      return { ok: resp.ok, status: resp.status, data, rawText };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+  throw lastErr || new Error("Relay network request failed");
+}
+
+function extractVerifiedUsdFromRelayRequest(req, fallbackUsd = 3) {
+  const originInput =
+    req?.data?.route?.actual?.origin?.inputCurrency ??
+    req?.data?.route?.quoted?.origin?.inputCurrency;
+  const destOutput =
+    req?.data?.route?.actual?.destination?.outputCurrency ??
+    req?.data?.route?.quoted?.destination?.outputCurrency;
+
+  const originUsd = parseFloat(originInput?.amountUsd ?? "");
+  const destUsd = parseFloat(destOutput?.amountUsd ?? "");
+  const originFormatted = parseFloat(originInput?.amountFormatted ?? "");
+  const originSymbol = String(originInput?.currency?.symbol || "").toUpperCase();
+
+  if (
+    (originSymbol === "USDT" || originSymbol === "USDC") &&
+    Number.isFinite(originFormatted) &&
+    originFormatted > 0
+  ) {
+    if (!Number.isFinite(originUsd) || Math.abs(originUsd - originFormatted) / originFormatted <= 0.05) {
+      return roundUsdt(originFormatted);
+    }
+    return roundUsdt(originUsd);
+  }
+
+  if (Number.isFinite(originUsd) && originUsd > 0 && Number.isFinite(destUsd) && destUsd > 0) {
+    return roundUsdt(Math.max(originUsd, destUsd));
+  }
+  if (Number.isFinite(originUsd) && originUsd > 0) return roundUsdt(originUsd);
+  if (Number.isFinite(destUsd) && destUsd > 0) return roundUsdt(destUsd);
+
+  const fallback = roundUsdt(fallbackUsd);
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 3;
+}
+
 export async function creditDeposit({
   telegramId,
   amountUsdt,
@@ -1272,12 +1356,18 @@ export async function creditDeposit({
         [String(txRef)],
       );
       if (existingTx.rows.length > 0) {
+        if (depositAddress) {
+          await client.query(
+            `UPDATE deposit_sessions SET status = 'success' WHERE telegram_id = $1 AND deposit_address = $2 AND status != 'success'`,
+            [uid, depositAddress],
+          );
+        }
         await client.query("COMMIT");
         return await getHydratedUserState(uid);
       }
     }
 
-    if (depositAddress) {
+    if (depositAddress && (!txRef || txRef === depositAddress)) {
       const sessionLock = await client.query(
         `SELECT id, status FROM deposit_sessions
          WHERE telegram_id = $1 AND deposit_address = $2
@@ -1304,6 +1394,16 @@ export async function creditDeposit({
       `INSERT INTO transactions (telegram_id, type, title, amount_usdt, coin_symbol, network, address, tx_ref, status)
        VALUES ($1, 'deposit', $2, $3, $4, $5, $6, $7, 'Completed')`,
       [uid, `${coinSymbol} (${network}) Deposit`, amount, coinSymbol, network, depositAddress, txRef],
+    );
+
+    await client.query(
+      `INSERT INTO notifications (telegram_id, category, title_en, title_ru, body_en, body_ru)
+       VALUES ($1, 'system', 'Deposit Credited!', 'Депозит зачислен!', $2, $3)`,
+      [
+        uid,
+        `+${amount.toFixed(2)} USDT (${coinSymbol} • ${network}) has been credited to your Deposit Balance.`,
+        `+${amount.toFixed(2)} USDT (${coinSymbol} • ${network}) зачислено на ваш депозитный баланс.`,
+      ],
     );
 
     if (depositAddress) {
@@ -1356,6 +1456,13 @@ export async function creditDeposit({
     }
 
     await client.query("COMMIT");
+    sendDepositCreditedSms({
+      telegramId: uid,
+      amountUsdt: amount,
+      coinSymbol,
+      network,
+      depositBalanceUsdt: newDepositBal,
+    }).catch(() => {});
     if (creditedReferrerId) {
       maybeNotifyWithdrawalAvailable(creditedReferrerId).catch(() => {});
     }
@@ -1373,6 +1480,390 @@ const SERVER_MIN_WITHDRAW = {
   TON: 3,
   BNB: 3,
 };
+
+const DEPOSIT_RECONCILE_LAST_CHECK = new Map();
+let isDepositSweepRunning = false;
+
+async function queryRelayDepositStatus({ depositAddress, checkEndpoint }) {
+  const relayApiKey = process.env.RELAY_API_KEY;
+  if (!relayApiKey) throw new Error("RELAY_API_KEY is not configured");
+
+  let requests = [];
+  let transientError = false;
+
+  if (depositAddress) {
+    try {
+      const reqRes = await fetchRelayJson(
+        `https://api.relay.link/requests/v3?depositAddress=${encodeURIComponent(depositAddress)}`,
+        { method: "GET", headers: { "x-api-key": relayApiKey } },
+      );
+      if (reqRes.ok && Array.isArray(reqRes.data?.requests)) {
+        requests = reqRes.data.requests.filter((r) => {
+          const rec = String(r?.recipient ?? "").trim().toLowerCase();
+          return !rec || rec === TREASURY_EVM_ADDRESS;
+        });
+      } else if (!reqRes.ok) {
+        transientError = true;
+      }
+    } catch {
+      transientError = true;
+    }
+  }
+
+  let intentData = null;
+  const hasValidEndpoint =
+    checkEndpoint &&
+    /^\/intents\/[a-zA-Z0-9_/?=&.-]+$/.test(checkEndpoint) &&
+    !checkEndpoint.includes("..");
+
+  if (requests.length === 0 && hasValidEndpoint) {
+    try {
+      const intentRes = await fetchRelayJson(`https://api.relay.link${checkEndpoint}`, {
+        method: "GET",
+        headers: { "x-api-key": relayApiKey },
+      });
+      if (intentRes.ok && intentRes.data) {
+        intentData = intentRes.data;
+        transientError = false;
+      } else if (!intentRes.ok) {
+        transientError = true;
+      }
+    } catch {
+      transientError = true;
+    }
+  }
+
+  const succeededRequests = requests.filter((r) => r?.status === "success");
+  if (succeededRequests.length > 0) {
+    return { status: "success", succeededRequests, requests, intentData, transientError: false };
+  }
+
+  const activeStatuses = new Set(["depositing", "pending", "submitted"]);
+  if (requests.some((r) => activeStatuses.has(r?.status))) {
+    return { status: "pending", succeededRequests: [], requests, intentData, transientError: false };
+  }
+
+  const intentStatus = typeof intentData?.status === "string" ? intentData.status : "";
+  if (intentStatus === "success") {
+    const actualRecipient = String(
+      intentData?.details?.recipient ?? intentData?.metadata?.recipient ?? "",
+    )
+      .trim()
+      .toLowerCase();
+    if (actualRecipient && actualRecipient !== TREASURY_EVM_ADDRESS) {
+      throw new Error("Deposit recipient mismatch");
+    }
+    return { status: "success", succeededRequests: [], requests, intentData, transientError: false };
+  }
+  if (activeStatuses.has(intentStatus)) {
+    return { status: "pending", succeededRequests: [], requests, intentData, transientError: false };
+  }
+
+  const refunded = requests.find((r) => r?.status === "refund") || (intentStatus === "refund" ? intentData : null);
+  if (refunded) {
+    return {
+      status: "refund",
+      succeededRequests: [],
+      requests,
+      intentData,
+      failReason: refunded?.data?.failReason || refunded?.failReason || "Deposit refunded",
+      transientError: false,
+    };
+  }
+
+  const failedPerm = requests.find(
+    (r) =>
+      r?.status === "failure" &&
+      r?.data?.refundFailReason &&
+      r.data.refundFailReason !== "N/A",
+  );
+  if (failedPerm) {
+    return {
+      status: "failure",
+      succeededRequests: [],
+      requests,
+      intentData,
+      failReason: failedPerm?.data?.failReason || "Deposit failed",
+      transientError: false,
+    };
+  }
+
+  return { status: "waiting", succeededRequests: [], requests, intentData, transientError };
+}
+
+export async function reconcileDepositSessionRow(sess, overrides = {}) {
+  const uid = String(sess.telegram_id).trim();
+  const addr = String(sess.deposit_address || "").trim();
+  const meta = RELAY_COIN_META[String(sess.coin_id || "").toLowerCase()] || RELAY_COIN_META.usdt;
+  const coinSymbol = overrides.coinSymbol || meta.coinSymbol;
+  const network = overrides.network || meta.network;
+
+  const relayState = await queryRelayDepositStatus({
+    depositAddress: addr,
+    checkEndpoint: sess.check_endpoint,
+  });
+
+  if (relayState.status === "success") {
+    let latestState = null;
+    let totalCreditedUsd = 0;
+
+    if (relayState.succeededRequests.length > 0) {
+      // Check legacy single-deposit tx_ref = depositAddress so old sessions aren't double-credited
+      const legacyCheck =
+        relayState.succeededRequests.length === 1
+          ? await pool.query(
+              `SELECT id FROM transactions WHERE telegram_id = $1 AND address = $2 AND tx_ref = $2 AND type = 'deposit' LIMIT 1`,
+              [uid, addr],
+            )
+          : { rows: [] };
+
+      if (legacyCheck.rows.length > 0) {
+        await pool.query(
+          `UPDATE deposit_sessions SET status = 'success' WHERE telegram_id = $1 AND deposit_address = $2 AND status != 'success'`,
+          [uid, addr],
+        );
+        latestState = await getHydratedUserState(uid);
+      } else {
+        for (const req of relayState.succeededRequests) {
+          const verifiedUsd = extractVerifiedUsdFromRelayRequest(req, sess.quoted_amount_usd);
+          const txRef =
+            req?.id ||
+            req?.depositAddress?.depositTxHash ||
+            req?.data?.inTxs?.[0]?.txHash ||
+            sess.request_id ||
+            addr;
+          latestState = await creditDeposit({
+            telegramId: uid,
+            amountUsdt: verifiedUsd,
+            coinSymbol,
+            network,
+            depositAddress: addr,
+            txRef,
+          });
+          totalCreditedUsd = roundUsdt(totalCreditedUsd + verifiedUsd);
+        }
+      }
+    } else {
+      const rawUsd = parseFloat(
+        relayState.intentData?.details?.currencyOut?.amountUsd ??
+          relayState.intentData?.outTxs?.[0]?.amountUsd ??
+          "",
+      );
+      const verifiedUsd =
+        Number.isFinite(rawUsd) && rawUsd > 0
+          ? roundUsdt(rawUsd)
+          : roundUsdt(sess.quoted_amount_usd);
+      latestState = await creditDeposit({
+        telegramId: uid,
+        amountUsdt: verifiedUsd,
+        coinSymbol,
+        network,
+        depositAddress: addr,
+        txRef: sess.request_id || addr,
+      });
+      totalCreditedUsd = verifiedUsd;
+    }
+
+    return {
+      status: "success",
+      credited: true,
+      amountUsd: totalCreditedUsd || roundUsdt(sess.quoted_amount_usd),
+      state: latestState,
+      transientError: false,
+    };
+  }
+
+  if (relayState.status === "pending" && sess.status === "waiting") {
+    await pool.query(
+      `UPDATE deposit_sessions SET status = 'pending' WHERE id = $1 AND status = 'waiting'`,
+      [sess.id],
+    ).catch(() => {});
+  }
+
+  return {
+    status: relayState.status,
+    credited: false,
+    failReason: relayState.failReason,
+    transientError: Boolean(relayState.transientError),
+  };
+}
+
+export async function checkAndCreditRelaySession({
+  telegramId,
+  depositAddress = null,
+  checkEndpoint = null,
+  coinId = null,
+  coinSymbol = null,
+  network = null,
+}) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const addr = String(depositAddress || "").trim();
+  const ep = String(checkEndpoint || "").trim();
+
+  let sess = null;
+  if (addr) {
+    const res = await pool.query(
+      `SELECT * FROM deposit_sessions
+       WHERE telegram_id = $1 AND deposit_address = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [uid, addr],
+    );
+    sess = res.rows[0] || null;
+  }
+  if (!sess && ep) {
+    const res = await pool.query(
+      `SELECT * FROM deposit_sessions
+       WHERE telegram_id = $1 AND check_endpoint = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [uid, ep],
+    );
+    sess = res.rows[0] || null;
+  }
+  if (!sess && coinId) {
+    const res = await pool.query(
+      `SELECT * FROM deposit_sessions
+       WHERE telegram_id = $1 AND coin_id = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [uid, String(coinId).toLowerCase()],
+    );
+    sess = res.rows[0] || null;
+  }
+
+  if (!sess) {
+    if (!ep && !addr) {
+      return { status: "waiting", credited: false, transientError: false };
+    }
+    const relayState = await queryRelayDepositStatus({
+      depositAddress: addr || null,
+      checkEndpoint: ep || null,
+    });
+    return {
+      status: relayState.status,
+      credited: false,
+      failReason: relayState.failReason,
+      transientError: relayState.transientError,
+    };
+  }
+
+  if (sess.status === "success") {
+    return {
+      status: "success",
+      credited: true,
+      amountUsd: roundUsdt(sess.quoted_amount_usd),
+      state: await getHydratedUserState(uid),
+      transientError: false,
+    };
+  }
+
+  return await reconcileDepositSessionRow(sess, { coinSymbol, network });
+}
+
+export async function getActiveDepositSessionDb({ telegramId, coinId }) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const res = await pool.query(
+    `SELECT deposit_address, request_id, check_endpoint, quoted_amount_usd, expires_at, created_at
+     FROM deposit_sessions
+     WHERE telegram_id = $1
+       AND coin_id = $2
+       AND status IN ('waiting', 'pending')
+       AND expires_at > NOW() + INTERVAL '60 seconds'
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [uid, String(coinId).toLowerCase()],
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    depositAddress: r.deposit_address,
+    requestId: r.request_id,
+    checkEndpoint: r.check_endpoint,
+    quotedAmountUsd: Number(r.quoted_amount_usd) || 3,
+    createdAt: new Date(r.created_at).getTime(),
+    expiresAt: new Date(r.expires_at).getTime(),
+  };
+}
+
+export async function reconcileUserRecentDeposits(telegramId) {
+  await initDb();
+  if (!process.env.RELAY_API_KEY) return;
+  const uid = String(telegramId).trim();
+  const res = await pool.query(
+    `SELECT ds.*
+     FROM deposit_sessions ds
+     WHERE ds.telegram_id = $1
+       AND ds.status IN ('waiting', 'pending', 'expired')
+       AND ds.created_at > NOW() - INTERVAL '24 hours'
+     ORDER BY ds.created_at DESC
+     LIMIT 5`,
+    [uid],
+  );
+  if (res.rows.length === 0) return;
+
+  const seenAddresses = new Set();
+  for (const sess of res.rows) {
+    if (seenAddresses.has(sess.deposit_address)) continue;
+    seenAddresses.add(sess.deposit_address);
+    try {
+      await reconcileDepositSessionRow(sess);
+    } catch {
+      // non-fatal
+    }
+  }
+}
+
+export async function reconcilePendingDepositsSweep() {
+  await initDb();
+  if (!process.env.RELAY_API_KEY || isDepositSweepRunning) return;
+  isDepositSweepRunning = true;
+  try {
+    const res = await pool.query(
+      `SELECT ds.*
+       FROM deposit_sessions ds
+       JOIN users u ON u.telegram_id = ds.telegram_id
+       WHERE ds.status IN ('waiting', 'pending', 'expired')
+         AND ds.created_at > NOW() - INTERVAL '48 hours'
+         AND u.is_banned = FALSE
+       ORDER BY ds.created_at DESC
+       LIMIT 100`,
+    );
+
+    const now = Date.now();
+    // Prune stale cache entries
+    for (const [k, ts] of DEPOSIT_RECONCILE_LAST_CHECK) {
+      if (now - ts > 60 * 60 * 1000) DEPOSIT_RECONCILE_LAST_CHECK.delete(k);
+    }
+
+    const seenAddresses = new Set();
+    const dueSessions = [];
+    for (const sess of res.rows) {
+      if (seenAddresses.has(sess.deposit_address)) continue;
+      seenAddresses.add(sess.deposit_address);
+
+      const ageMs = now - new Date(sess.created_at).getTime();
+      const minIntervalMs =
+        ageMs <= 20 * 60 * 1000
+          ? 8_000
+          : ageMs <= 2 * 60 * 60 * 1000
+            ? 60_000
+            : 10 * 60 * 1000;
+      const lastCheck = DEPOSIT_RECONCILE_LAST_CHECK.get(sess.deposit_address) || 0;
+      if (now - lastCheck < minIntervalMs) continue;
+
+      DEPOSIT_RECONCILE_LAST_CHECK.set(sess.deposit_address, now);
+      dueSessions.push(sess);
+    }
+
+    const BATCH = 5;
+    for (let i = 0; i < dueSessions.length; i += BATCH) {
+      const slice = dueSessions.slice(i, i + BATCH);
+      await Promise.allSettled(slice.map((s) => reconcileDepositSessionRow(s)));
+    }
+  } finally {
+    isDepositSweepRunning = false;
+  }
+}
 
 export async function verifyAndCreditRelayDeposit({
   telegramId,
@@ -1399,53 +1890,12 @@ export async function verifyAndCreditRelayDeposit({
   if (sess.status === "success") {
     return await getHydratedUserState(uid);
   }
-  if (
-    !sess.check_endpoint ||
-    !/^\/intents\/[a-zA-Z0-9_/?=&.-]+$/.test(sess.check_endpoint) ||
-    sess.check_endpoint.includes("..")
-  ) {
-    throw new Error("Invalid Relay verification endpoint for deposit session");
-  }
 
-  const relayApiKey = process.env.RELAY_API_KEY;
-  if (!relayApiKey) throw new Error("RELAY_API_KEY is not configured");
-
-  const statusUrl = `https://api.relay.link${sess.check_endpoint}`;
-  const relayResp = await fetch(statusUrl, {
-    method: "GET",
-    headers: { "x-api-key": relayApiKey },
-  });
-  if (!relayResp.ok) {
-    throw new Error("Unable to verify deposit status with Relay");
+  const result = await reconcileDepositSessionRow(sess, { coinSymbol, network });
+  if (result.status !== "success" || !result.state) {
+    throw new Error(`Deposit not confirmed yet (status: ${result.status || "waiting"})`);
   }
-  const relayData = await relayResp.json();
-  if (relayData?.status !== "success") {
-    throw new Error(`Deposit not confirmed yet (status: ${relayData?.status || "waiting"})`);
-  }
-  const expectedTreasury = "0x3e7e5beeaefa098367bf2c9d6bfd03f3b14b9542";
-  const actualRecipient = String(
-    relayData?.details?.recipient ?? relayData?.metadata?.recipient ?? "",
-  )
-    .trim()
-    .toLowerCase();
-  if (actualRecipient && actualRecipient !== expectedTreasury) {
-    throw new Error("Deposit recipient mismatch");
-  }
-
-  const rawUsd = parseFloat(
-    relayData?.details?.currencyOut?.amountUsd ?? relayData?.outTxs?.[0]?.amountUsd ?? "",
-  );
-  const verifiedUsd =
-    Number.isFinite(rawUsd) && rawUsd > 0 ? roundUsdt(rawUsd) : roundUsdt(sess.quoted_amount_usd);
-
-  return await creditDeposit({
-    telegramId: uid,
-    amountUsdt: verifiedUsd,
-    coinSymbol,
-    network,
-    depositAddress: addr,
-    txRef: sess.request_id || addr,
-  });
+  return result.state;
 }
 
 export async function submitWithdraw({

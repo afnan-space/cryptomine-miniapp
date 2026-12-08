@@ -100,3 +100,26 @@ export async function sendMiningStoppedSms({ telegramId, minedUsdt }) {
   ].join("\n");
   return sendUserBotMessage(telegramId, text, defaultAlertButtons());
 }
+
+/**
+ * Sent immediately when a Relay deposit is confirmed and credited to the user's Deposit Balance.
+ */
+export async function sendDepositCreditedSms({
+  telegramId,
+  amountUsdt,
+  coinSymbol = "USDT",
+  network = "BEP20",
+  depositBalanceUsdt = 0,
+}) {
+  const amt = (Number(amountUsdt) || 0).toFixed(2);
+  const bal = (Number(depositBalanceUsdt) || 0).toFixed(2);
+  const text = [
+    `✅ <b>Deposit Credited!</b>`,
+    ``,
+    `➕ <b>+${amt} USDT</b> via <b>${escapeHtml(coinSymbol)} (${escapeHtml(network)})</b> has been added to your Deposit Balance.`,
+    `💎 <b>Deposit Balance:</b> <code>${bal} USDT</code>`,
+    ``,
+    `Open the app to activate your miner now!`,
+  ].join("\n");
+  return sendUserBotMessage(telegramId, text, defaultAlertButtons("?tab=miners"));
+}

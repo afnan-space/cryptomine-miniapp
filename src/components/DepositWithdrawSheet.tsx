@@ -4,6 +4,7 @@ import { IconCheck, IconChevronRight, IconCopy } from "./icons";
 import { formatUsdt } from "../config/appData";
 import {
   expireDepositSessionApi,
+  type HydratedUserState,
 } from "../config/api";
 import {
   checkRelayDepositStatus,
@@ -89,6 +90,7 @@ export interface DepositWithdrawSheetProps {
     coinSymbol: string;
     network: string;
     depositAddress?: string;
+    state?: HydratedUserState;
   }) => Promise<void> | void;
   onWithdrawSubmitted?: (payload: {
     coinSymbol: string;
@@ -135,6 +137,9 @@ export default function DepositWithdrawSheet({
   const [depositLoading, setDepositLoading] = useState(false);
   const [depositError, setDepositError] = useState<string | null>(null);
   const [depositRetryKey, setDepositRetryKey] = useState(0);
+  const [depositForceNew, setDepositForceNew] = useState(false);
+  const [manualChecking, setManualChecking] = useState(false);
+  const manualPollRef = useRef<(() => Promise<void>) | null>(null);
 
   const [withdrawAmount, setWithdrawAmount] = useState("");
   const [withdrawAddress, setWithdrawAddress] = useState("");
@@ -174,14 +179,22 @@ export default function DepositWithdrawSheet({
     setDepositRemainingSec(0);
     setDepositStatus("waiting");
 
-    fetchRelayDepositAddress(selectedCoin.id, controller.signal, { telegramId })
+    fetchRelayDepositAddress(selectedCoin.id, controller.signal, {
+      telegramId,
+      forceNew: depositForceNew,
+    })
       .then(async ({ depositAddress: addr, checkEndpoint, quotedAmountUsd, expiresAt }) => {
         if (controller.signal.aborted) return;
+        setDepositForceNew(false);
         const remainingMs = expiresAt - Date.now();
         if (remainingMs <= 0) {
-          clearRelayDepositSession(selectedCoin.id);
+          clearRelayDepositSession(selectedCoin.id, telegramId);
           if (telegramId) {
-            expireDepositSessionApi({ telegramId, coinId: selectedCoin.id }).catch(() => {});
+            expireDepositSessionApi({
+              telegramId,
+              coinId: selectedCoin.id,
+              depositAddress: addr,
+            }).catch(() => {});
           }
           setDepositStatus("expired");
           setDepositLoading(false);
@@ -203,12 +216,13 @@ export default function DepositWithdrawSheet({
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
+        setDepositForceNew(false);
         setDepositError(err instanceof Error ? err.message : "Failed to load deposit address");
         setDepositLoading(false);
       });
 
     return () => controller.abort();
-  }, [mode, sheetStep, selectedCoin.id, depositRetryKey, telegramId]);
+  }, [mode, sheetStep, selectedCoin.id, depositRetryKey, depositForceNew, telegramId]);
 
   // 10-minute expiry countdown
   useEffect(() => {
@@ -225,9 +239,13 @@ export default function DepositWithdrawSheet({
     const syncCountdown = () => {
       const remainingMs = depositExpiresAt - Date.now();
       if (remainingMs <= 0) {
-        clearRelayDepositSession(selectedCoin.id);
+        clearRelayDepositSession(selectedCoin.id, telegramId);
         if (telegramId) {
-          expireDepositSessionApi({ telegramId, coinId: selectedCoin.id }).catch(() => {});
+          expireDepositSessionApi({
+            telegramId,
+            coinId: selectedCoin.id,
+            depositAddress: depositAddress || undefined,
+          }).catch(() => {});
         }
         setDepositAddress("");
         setDepositQrUrl("");
@@ -249,21 +267,24 @@ export default function DepositWithdrawSheet({
     }, 1000);
 
     return () => window.clearInterval(countdownId);
-  }, [mode, sheetStep, depositExpiresAt, depositStatus, selectedCoin.id, telegramId]);
+  }, [mode, sheetStep, depositExpiresAt, depositStatus, selectedCoin.id, depositAddress, telegramId]);
 
-  // Poll Relay.link status while within 10-minute window
+  // Poll Relay.link status (via server auto-reconciler) while within 10-minute window
   useEffect(() => {
     if (
       mode !== "deposit" ||
       sheetStep !== 2 ||
-      !depositCheckEndpoint ||
+      !depositAddress ||
       depositExpiresAt === null ||
-      depositStatus === "expired"
+      depositStatus === "expired" ||
+      depositStatus === "success"
     ) {
+      manualPollRef.current = null;
       return;
     }
 
     let cancelled = false;
+    let inFlight = false;
     let credited = false;
     const controller = new AbortController();
 
@@ -278,11 +299,11 @@ export default function DepositWithdrawSheet({
     };
 
     const pollStatus = async () => {
-      if (cancelled || credited) return;
+      if (cancelled || credited || inFlight) return;
       if (Date.now() >= depositExpiresAt) {
         cancelled = true;
         controller.abort();
-        clearRelayDepositSession(selectedCoin.id);
+        clearRelayDepositSession(selectedCoin.id, telegramId);
         setDepositAddress("");
         setDepositQrUrl("");
         setDepositCheckEndpoint("");
@@ -292,18 +313,25 @@ export default function DepositWithdrawSheet({
         return;
       }
 
+      inFlight = true;
       try {
         const res = await checkRelayDepositStatus(
-          depositCheckEndpoint,
+          {
+            depositAddress,
+            checkEndpoint: depositCheckEndpoint || undefined,
+            coinId: selectedCoin.id,
+            coinSymbol: selectedCoin.symbol,
+            network: selectedCoin.network,
+            expiresAt: depositExpiresAt,
+            telegramId,
+          },
           controller.signal,
-          depositExpiresAt,
-          telegramId,
         );
         if (cancelled || credited) return;
 
         if (res.status === "expired") {
           cancelled = true;
-          clearRelayDepositSession(selectedCoin.id);
+          clearRelayDepositSession(selectedCoin.id, telegramId);
           setDepositAddress("");
           setDepositQrUrl("");
           setDepositCheckEndpoint("");
@@ -313,12 +341,9 @@ export default function DepositWithdrawSheet({
           return;
         }
 
-        if (res.status === "pending" || res.status === "submitted") {
+        if (res.status === "pending" || res.status === "depositing" || res.status === "submitted") {
           setDepositStatus("pending");
         } else if (res.status === "success") {
-          credited = true;
-          setDepositStatus("success");
-          clearRelayDepositSession(selectedCoin.id);
           const amountToAdd =
             Math.round((res.amountUsd ?? depositQuotedUsd) * 100000) / 100000;
 
@@ -328,14 +353,24 @@ export default function DepositWithdrawSheet({
               coinSymbol: selectedCoin.symbol,
               network: selectedCoin.network,
               depositAddress,
+              state: res.state,
             });
           }
+          credited = true;
+          setDepositStatus("success");
+          clearRelayDepositSession(selectedCoin.id, telegramId);
+          onNotify?.(`+${amountToAdd.toFixed(2)} USDT deposited!`);
           closeAnimated();
         }
       } catch {
-        // Ignore transient polling errors
+        // Keep polling on transient errors without dropping session
+      } finally {
+        inFlight = false;
       }
     };
+
+    manualPollRef.current = pollStatus;
+    pollStatus();
 
     const onReturnCheck = () => {
       if (document.visibilityState !== "hidden") {
@@ -345,9 +380,10 @@ export default function DepositWithdrawSheet({
     document.addEventListener("visibilitychange", onReturnCheck);
     window.addEventListener("focus", onReturnCheck);
 
-    const intervalId = window.setInterval(pollStatus, 5000);
+    const intervalId = window.setInterval(pollStatus, 3000);
     return () => {
       cancelled = true;
+      manualPollRef.current = null;
       controller.abort();
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onReturnCheck);
@@ -703,7 +739,10 @@ export default function DepositWithdrawSheet({
                     </p>
                     <button
                       type="button"
-                      onClick={() => setDepositRetryKey((k) => k + 1)}
+                      onClick={() => {
+                        setDepositForceNew(true);
+                        setDepositRetryKey((k) => k + 1);
+                      }}
                       className="mt-1 rounded-2xl bg-gradient-to-b from-[#2f8bff] to-[#1468e8] px-5 py-2.5 text-xs font-bold text-white shadow-[0_4px_14px_rgba(29,123,245,0.28)] hover:brightness-110 active:scale-95 cursor-pointer"
                     >
                       {tr("Generate New Address", "Создать новый адрес")}
@@ -781,22 +820,48 @@ export default function DepositWithdrawSheet({
                         </button>
                       </div>
                       {depositAddress && !depositError && (
-                        <div className="mt-2.5 flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-400">
-                          <span
-                            className={`h-2 w-2 rounded-full ${
-                              depositStatus === "pending"
-                                ? "animate-ping bg-amber-400"
-                                : "animate-pulse bg-[#2f8bff]"
-                            }`}
-                          />
-                          <span>
-                            {depositStatus === "pending"
-                              ? tr("Confirming deposit on network...", "Подтверждение депозита в сети...")
-                              : tr(
-                                  "Waiting for deposit • Auto-checks every 5s",
-                                  "Ожидание депозита • Автопроверка каждые 5с",
-                                )}
-                          </span>
+                        <div className="mt-2.5 flex flex-col items-center gap-2">
+                          <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-400">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                depositStatus === "success"
+                                  ? "bg-emerald-400"
+                                  : depositStatus === "pending"
+                                    ? "animate-ping bg-amber-400"
+                                    : "animate-pulse bg-[#2f8bff]"
+                              }`}
+                            />
+                            <span>
+                              {depositStatus === "success"
+                                ? tr("Deposit credited!", "Депозит зачислен!")
+                                : depositStatus === "pending"
+                                  ? tr("Confirming deposit on network...", "Подтверждение депозита в сети...")
+                                  : tr(
+                                      "Waiting for deposit • Auto-checks every 3s",
+                                      "Ожидание депозита • Автопроверка каждые 3с",
+                                    )}
+                            </span>
+                          </div>
+                          {depositStatus !== "success" && (
+                            <button
+                              type="button"
+                              disabled={manualChecking}
+                              onClick={async () => {
+                                if (!manualPollRef.current || manualChecking) return;
+                                setManualChecking(true);
+                                try {
+                                  await manualPollRef.current();
+                                } finally {
+                                  setManualChecking(false);
+                                }
+                              }}
+                              className="rounded-xl border border-white/12 bg-[#141926] px-4 py-1.5 text-[11px] font-bold text-sky-300 transition-all hover:bg-[#1c2335] active:scale-95 disabled:opacity-50 cursor-pointer"
+                            >
+                              {manualChecking
+                                ? tr("Checking...", "Проверка...")
+                                : tr("I've Sent Payment • Check Now", "Я отправил • Проверить сейчас")}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
