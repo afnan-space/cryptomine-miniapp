@@ -207,7 +207,7 @@ export default function HomePage() {
   );
 
   const handleOpenDeposit = useCallback(() => {
-    setActiveTab("wallet");
+    setHomeWalletSheet("deposit");
   }, []);
 
   // Claim whenever mined >= 0.01$ -> credits Wallet and immediately restarts mining
@@ -329,6 +329,7 @@ export default function HomePage() {
                   depositBalance={depositBalanceUsdt}
                   onBuy={handleBuyMachine}
                   onOpenDeposit={handleOpenDeposit}
+                  onNotify={show}
                 />
               ) : activeTab === "tasks" ? (
                 <TasksPage

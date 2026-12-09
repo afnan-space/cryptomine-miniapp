@@ -91,12 +91,7 @@ export default function MinersPage({
 
   const handleBuy = () => {
     if (depositBalance < currentMachine.priceNum) {
-      onNotify?.(
-        tr(
-          "Insufficient deposit balance! Tap + to deposit USDT.",
-          "Недостаточно средств для депозита! Нажмите +, чтобы пополнить USDT.",
-        ),
-      );
+      onOpenDeposit?.();
       return;
     }
     onBuy?.(currentMachine.id);
