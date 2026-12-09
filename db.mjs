@@ -1475,6 +1475,11 @@ const SERVER_MIN_WITHDRAW = {
   BNB: 3,
 };
 
+export const AUTO_PAY_LIMITS = {
+  minUsd: 0.1,
+  maxUsd: 0.15,
+};
+
 const DEPOSIT_RECONCILE_LAST_CHECK = new Map();
 let isDepositSweepRunning = false;
 
@@ -2037,17 +2042,22 @@ export async function submitWithdraw({
     let autoPayFallbackReason = null;
 
     if (autoPay) {
-      try {
-        const paidTx = await approveWithdrawalTx(txRow.id, { autoPay: true });
-        finalStatus = "Completed";
-        txHash = paidTx.tx_ref || null;
-        bscScanUrl = paidTx.bscScanUrl || (txHash ? `https://bscscan.com/tx/${txHash}` : null);
-        fromAddress = paidTx.fromAddress || null;
-        paidAmount = paidTx.paidAmount ?? withdrawAmount;
-        paidCoin = paidTx.paidCoin ?? coinSymbol;
-      } catch (autoErr) {
+      if (withdrawAmount < AUTO_PAY_LIMITS.minUsd || withdrawAmount > AUTO_PAY_LIMITS.maxUsd) {
         finalStatus = "Pending";
-        autoPayFallbackReason = autoErr instanceof Error ? autoErr.message : String(autoErr);
+        autoPayFallbackReason = `Auto-pay applies only to $${AUTO_PAY_LIMITS.minUsd.toFixed(2)}–$${AUTO_PAY_LIMITS.maxUsd.toFixed(2)} withdrawals (requested $${withdrawAmount.toFixed(4)} awaits manual approval).`;
+      } else {
+        try {
+          const paidTx = await approveWithdrawalTx(txRow.id, { autoPay: true });
+          finalStatus = "Completed";
+          txHash = paidTx.tx_ref || null;
+          bscScanUrl = paidTx.bscScanUrl || (txHash ? `https://bscscan.com/tx/${txHash}` : null);
+          fromAddress = paidTx.fromAddress || null;
+          paidAmount = paidTx.paidAmount ?? withdrawAmount;
+          paidCoin = paidTx.paidCoin ?? coinSymbol;
+        } catch (autoErr) {
+          finalStatus = "Pending";
+          autoPayFallbackReason = autoErr instanceof Error ? autoErr.message : String(autoErr);
+        }
       }
     }
 
@@ -2307,6 +2317,14 @@ export async function approveWithdrawalTx(txId, options = {}) {
     const tx = res.rows[0];
     if (tx.status !== "Pending" || tx.tx_ref) {
       throw new Error(`Already ${tx.status}`);
+    }
+    if (isAuto) {
+      const txAmt = roundUsdt(tx.amount_usdt);
+      if (txAmt < AUTO_PAY_LIMITS.minUsd || txAmt > AUTO_PAY_LIMITS.maxUsd) {
+        throw new Error(
+          `Auto-pay applies only to $${AUTO_PAY_LIMITS.minUsd.toFixed(2)}–$${AUTO_PAY_LIMITS.maxUsd.toFixed(2)} withdrawals.`,
+        );
+      }
     }
     await client.query(`UPDATE transactions SET status = 'Processing' WHERE id = $1`, [numericId]);
     await client.query("COMMIT");

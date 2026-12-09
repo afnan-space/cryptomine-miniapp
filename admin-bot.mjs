@@ -196,7 +196,7 @@ async function buildDashboardView() {
   const stats = await getAdminDashboardStats();
   const autoEmoji = stats.autoPaymentEnabled ? "🟢" : "🔴";
   const autoLabel = stats.autoPaymentEnabled
-    ? "ON (Auto Approval)"
+    ? "ON ($0.10–$0.15 Auto)"
     : "OFF (Manual Approval)";
 
   const text = [
@@ -638,7 +638,7 @@ async function showFund(chatId, messageId) {
     `• ✅ Total Paid Out / Withdrawn: <code>${formatNum(s.totalWithdrawn, 4)} USDT</code>`,
     `• 🧾 Total Withdrawals Recorded: <code>${s.totalWithdrawals}</code>`,
     `• 🚨 Pending Withdrawals: <code>${s.pendingWithdrawalsCount} requests</code> (<code>${formatNum(s.pendingWithdrawUsdt, 4)} USDT</code>)`,
-    `• 🤖 Auto Payment Mode: ${autoEmoji} <code>${s.autoPaymentEnabled ? "ON" : "OFF (Manual)"}</code>`,
+    `• 🤖 Auto Payment Mode: ${autoEmoji} <code>${s.autoPaymentEnabled ? "ON ($0.10–$0.15)" : "OFF (Manual)"}</code>`,
     ``,
     `🕒 <i>Updated: ${formatUtcTimestamp()}</i>`,
   ].join("\n");
