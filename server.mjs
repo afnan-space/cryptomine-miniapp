@@ -695,6 +695,13 @@ const server = createServer(async (req, res) => {
 
     sendJson(res, 404, { error: "Not found" });
   } catch (err) {
+    if (err && typeof err === "object" && err.code === "PURCHASE_PLAN_REQUIRED") {
+      sendJson(res, 403, {
+        error: err.message || "Please purchase a plan",
+        code: "PURCHASE_PLAN_REQUIRED",
+      });
+      return;
+    }
     if (err && typeof err === "object" && err.code === "MULTI_ACCOUNT") {
       sendJson(res, 403, {
         error: "Multi-account detected on this device or IP",

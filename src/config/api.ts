@@ -9,6 +9,14 @@ export class MultiAccountError extends Error {
   }
 }
 
+export class PurchasePlanRequiredError extends Error {
+  readonly code = "PURCHASE_PLAN_REQUIRED";
+  constructor(message = "Please purchase a plan") {
+    super(message);
+    this.name = "PurchasePlanRequiredError";
+  }
+}
+
 export interface BoxReward {
   rewardType: "usdt" | "coins";
   rewardUsd: number;
@@ -43,6 +51,7 @@ export interface DbUserProfile {
   isPremium?: boolean;
   boxesOpenedCount?: number;
   dailyBoxesOpened?: number;
+  withdrawCount?: number;
 }
 
 export interface DbTransactionItem {
@@ -108,6 +117,9 @@ async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 403 && data?.code === "PURCHASE_PLAN_REQUIRED") {
+      throw new PurchasePlanRequiredError(data?.error || "Please purchase a plan");
+    }
     if (res.status === 403 && data?.code === "MULTI_ACCOUNT") {
       throw new MultiAccountError(data?.error || "Multi-account detected");
     }

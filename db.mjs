@@ -810,7 +810,12 @@ export async function getHydratedUserState(telegramId, preloadedUserRow = null) 
         FROM transactions
         WHERE telegram_id = $1
           AND type = 'gift_box'
-          AND created_at >= DATE_TRUNC('day', NOW())) AS daily_boxes_opened`,
+          AND created_at >= DATE_TRUNC('day', NOW())) AS daily_boxes_opened,
+       (SELECT COUNT(*)::int
+        FROM transactions
+        WHERE telegram_id = $1
+          AND type = 'withdraw'
+          AND status != 'Rejected') AS withdraw_count`,
     [uid],
   );
 
@@ -859,6 +864,7 @@ export async function getHydratedUserState(telegramId, preloadedUserRow = null) 
       isPremium: Boolean(u.is_telegram_premium),
       boxesOpenedCount: Number(u.boxes_opened_count) || 0,
       dailyBoxesOpened: Number(bundle.daily_boxes_opened) || 0,
+      withdrawCount: Number(bundle.withdraw_count) || 0,
     },
     history: txRes.rows.map((row) => ({
       id: `tx-${row.id}`,
@@ -1976,15 +1982,30 @@ export async function submitWithdraw({
     }
 
     const limitRes = await client.query(
-      `SELECT COUNT(*)::int AS today_count
+      `SELECT
+         COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW()))::int AS today_count,
+         COUNT(*)::int AS total_withdraw_count
        FROM transactions
        WHERE telegram_id = $1
          AND type = 'withdraw'
-         AND status != 'Rejected'
-         AND created_at >= DATE_TRUNC('day', NOW())`,
+         AND status != 'Rejected'`,
       [uid],
     );
     const todayWithdrawCount = Number(limitRes.rows[0]?.today_count) || 0;
+    const totalWithdrawCount = Number(limitRes.rows[0]?.total_withdraw_count) || 0;
+
+    const hasPaidMiner = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+    const hasDepositedOrPlan =
+      Boolean(row.has_deposited) ||
+      Number(row.deposit_balance_usdt) > 0 ||
+      hasPaidMiner;
+
+    if (totalWithdrawCount >= 1 && !hasDepositedOrPlan) {
+      const err = new Error("Please purchase a plan or make a deposit to unlock your 2nd withdrawal.");
+      err.code = "PURCHASE_PLAN_REQUIRED";
+      throw err;
+    }
+
     if (todayWithdrawCount >= 2) {
       throw new Error("Daily Limit Reached (2/2): Please try again tomorrow.");
     }

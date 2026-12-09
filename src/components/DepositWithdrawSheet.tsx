@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { IconCheck, IconChevronRight, IconCopy } from "./icons";
 import { formatUsdt } from "../config/appData";
 import {
+  PurchasePlanRequiredError,
   expireDepositSessionApi,
   type HydratedUserState,
 } from "../config/api";
@@ -604,6 +605,10 @@ export default function DepositWithdrawSheet({
       closeSheet();
       onNotify?.(`Withdrawal of ${submitAmount.toFixed(2)} USDT submitted!`);
     } catch (err: unknown) {
+      if (err instanceof PurchasePlanRequiredError) {
+        closeSheet();
+        return;
+      }
       onNotify?.(err instanceof Error ? err.message : "Withdrawal failed");
     } finally {
       setWithdrawSubmitting(false);
