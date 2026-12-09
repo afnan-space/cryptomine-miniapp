@@ -49,13 +49,13 @@ async function sendUserBotMessage(telegramId, text, replyMarkup = undefined) {
 }
 
 /**
- * Sent immediately when a new user registers via a referrer's link.
+ * Sent immediately when a referred user opens the Mini App and starts mining.
  * Intentionally has NO inline buttons as requested.
  */
 export async function sendReferralJoinedSms({ referrerTelegramId, referredDisplay }) {
   const display = escapeHtml(referredDisplay || "New User");
   const text = [
-    `👥 A user registered using your referral link: <b>${display}</b>`,
+    `👥 A user joined & started mining using your referral link: <b>${display}</b>`,
     ``,
     `🪙 You received <b>10 COINS</b>.`,
   ].join("\n");

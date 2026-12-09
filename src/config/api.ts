@@ -131,8 +131,11 @@ export function syncUserState(payload: {
   });
 }
 
-export function startMiningApi(telegramId: string): Promise<{ state: HydratedUserState }> {
-  return postApi("/api/mining/start", { telegramId });
+export function startMiningApi(
+  telegramId: string,
+  startParam?: string | null,
+): Promise<{ state: HydratedUserState }> {
+  return postApi("/api/mining/start", { telegramId, startParam: startParam ?? null });
 }
 
 export function collectMiningApi(

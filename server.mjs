@@ -382,7 +382,8 @@ const server = createServer(async (req, res) => {
     await assertDeviceIpAllowed(authTelegramId, { deviceId, clientIp });
 
     if (path === "/api/mining/start") {
-      const state = await startStarterMining(authTelegramId);
+      const startParam = signedUser?.startParam ?? body.startParam ?? null;
+      const state = await startStarterMining(authTelegramId, startParam);
       sendJson(res, 200, { state });
       return;
     }

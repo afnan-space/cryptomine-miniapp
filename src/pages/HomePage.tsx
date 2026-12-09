@@ -183,10 +183,10 @@ export default function HomePage() {
     setMiningSyncedAtMs(nowMs);
     setMiningStarted(true);
     setCycleEndsAt(nextEndIso);
-    startMiningApi(user.telegramId)
+    startMiningApi(user.telegramId, user.startParam)
       .then(({ state }) => applyHydratedState(state))
       .catch(() => {});
-  }, [user.telegramId, applyHydratedState]);
+  }, [user.telegramId, user.startParam, applyHydratedState]);
 
   const handleBuyMachine = useCallback(
     async (id: string) => {

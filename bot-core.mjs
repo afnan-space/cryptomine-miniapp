@@ -146,7 +146,7 @@ export async function handleStartUpdate(update) {
   const startParam = parts.length > 1 ? parts[1] : null;
 
   if (startParam && msg.from?.id) {
-    // Run DB referral attribution + welcome video concurrently and await both so referrals never drop
+    // Save pending referral + send welcome video concurrently so pending referral is ready when user opens Mini App
     await Promise.allSettled([
       syncUser({
         telegramId: String(msg.from.id),

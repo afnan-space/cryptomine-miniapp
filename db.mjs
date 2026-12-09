@@ -123,6 +123,7 @@ export async function initDb() {
           owned_miners JSONB NOT NULL DEFAULT '{}'::jsonb,
           refer_code TEXT UNIQUE,
           referred_by TEXT REFERENCES users(telegram_id) ON DELETE SET NULL,
+          pending_referred_by TEXT REFERENCES users(telegram_id) ON DELETE SET NULL,
           total_refer INTEGER NOT NULL DEFAULT 0,
           referral_bonus_usdt DOUBLE PRECISION NOT NULL DEFAULT 0,
           total_withdrawn_usdt DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -230,6 +231,7 @@ export async function initDb() {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS wd_available_notified BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS claim_available_notified BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_stopped_notified BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_referred_by TEXT REFERENCES users(telegram_id) ON DELETE SET NULL;
         CREATE INDEX IF NOT EXISTS idx_users_multi_banned ON users (telegram_id) WHERE multi_banned = TRUE AND multi_unbanned = FALSE;
         CREATE INDEX IF NOT EXISTS idx_users_active_mining_alerts
           ON users (mining_cycle_ends_at)
@@ -368,16 +370,19 @@ function roundMined(val) {
   return Math.round((Number(val) || 0) * 100000000) / 100000000;
 }
 
-async function findReferrerForUpdate(client, cleanCode) {
+async function findReferrer(client, cleanCode, { forUpdate = false } = {}) {
   // Fast indexed lookup stages avoid slow multi-column OR scans at 100k+ users
+  const cols = forUpdate ? "*" : "telegram_id";
+  const lock = forUpdate ? " FOR UPDATE" : "";
+
   const byId = await client.query(
-    `SELECT * FROM users WHERE telegram_id = $1 LIMIT 1 FOR UPDATE`,
+    `SELECT ${cols} FROM users WHERE telegram_id = $1 LIMIT 1${lock}`,
     [cleanCode],
   );
   if (byId.rows.length > 0) return byId.rows[0];
 
   const byCode = await client.query(
-    `SELECT * FROM users WHERE refer_code = $1 OR refer_code = $2 LIMIT 1 FOR UPDATE`,
+    `SELECT ${cols} FROM users WHERE refer_code = $1 OR refer_code = $2 LIMIT 1${lock}`,
     [cleanCode, `ref_${cleanCode}`],
   );
   if (byCode.rows.length > 0) return byCode.rows[0];
@@ -385,10 +390,50 @@ async function findReferrerForUpdate(client, cleanCode) {
   const cleanHandle = cleanCode.replace(/^@+/, "");
   if (!cleanHandle) return null;
   const byUsername = await client.query(
-    `SELECT * FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1 FOR UPDATE`,
+    `SELECT ${cols} FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1${lock}`,
     [cleanHandle],
   );
   return byUsername.rows[0] || null;
+}
+
+async function savePendingReferral(client, userRow, rawRefParam) {
+  if (!rawRefParam || userRow.referred_by || userRow.pending_referred_by) return null;
+  const hasPaid = Object.values(userRow.owned_miners || {}).some((v) => Number(v) > 0);
+  if (userRow.mining_started || hasPaid) return null;
+
+  const cleanCode = String(rawRefParam).trim().replace(/^ref_/i, "");
+  if (!cleanCode) return null;
+
+  const referrer = await findReferrer(client, cleanCode);
+  if (!referrer || referrer.telegram_id === userRow.telegram_id) return null;
+
+  await client.query(
+    `UPDATE users
+     SET pending_referred_by = $1,
+         updated_at = NOW()
+     WHERE telegram_id = $2
+       AND referred_by IS NULL
+       AND pending_referred_by IS NULL
+       AND mining_started = FALSE`,
+    [referrer.telegram_id, userRow.telegram_id],
+  );
+  return referrer.telegram_id;
+}
+
+async function creditPendingReferralOnMiningStart(client, userRow, fallbackStartParam = null) {
+  const hasPaidBefore = Object.values(userRow.owned_miners || {}).some((v) => Number(v) > 0);
+  if (userRow.mining_started || hasPaidBefore || userRow.referred_by) return null;
+
+  const refToApply = userRow.pending_referred_by || fallbackStartParam || null;
+  if (!refToApply) return null;
+
+  const referralEvent = await applyReferralAttribution(client, userRow, refToApply);
+  if (!referralEvent && userRow.pending_referred_by) {
+    await client.query(`UPDATE users SET pending_referred_by = NULL WHERE telegram_id = $1`, [
+      userRow.telegram_id,
+    ]);
+  }
+  return referralEvent;
 }
 
 async function applyReferralAttribution(client, userRow, rawRefParam) {
@@ -396,7 +441,7 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
   const cleanCode = String(rawRefParam).trim().replace(/^ref_/i, "");
   if (!cleanCode) return null;
 
-  const referrer = await findReferrerForUpdate(client, cleanCode);
+  const referrer = await findReferrer(client, cleanCode, { forUpdate: true });
   if (!referrer) return null;
   if (referrer.telegram_id === userRow.telegram_id) return null;
 
@@ -422,7 +467,7 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
   if (insertRef.rows.length === 0) return null;
 
   await client.query(
-    `UPDATE users SET referred_by = $1, updated_at = NOW() WHERE telegram_id = $2`,
+    `UPDATE users SET referred_by = $1, pending_referred_by = NULL, updated_at = NOW() WHERE telegram_id = $2`,
     [referrer.telegram_id, userRow.telegram_id],
   );
 
@@ -470,8 +515,8 @@ async function applyReferralAttribution(client, userRow, rawRefParam) {
       referrer.telegram_id,
       "New Referral Joined!",
       "Новый реферал!",
-      `${friendDisplay} joined via your link. +${REFERRAL_REWARDS.spinsPerInvite} Spin & +${REFERRAL_REWARDS.coinsPerInvite} Coins credited!`,
-      `${friendDisplay} присоединился по вашей ссылке. Начислено +${REFERRAL_REWARDS.spinsPerInvite} спин и +${REFERRAL_REWARDS.coinsPerInvite} монет!`,
+      `${friendDisplay} joined via your link and started mining. +${REFERRAL_REWARDS.spinsPerInvite} Spin & +${REFERRAL_REWARDS.coinsPerInvite} Coins credited!`,
+      `${friendDisplay} присоединился по вашей ссылке и запустил майнинг. Начислено +${REFERRAL_REWARDS.spinsPerInvite} спин и +${REFERRAL_REWARDS.coinsPerInvite} монет!`,
     ],
   );
 
@@ -698,20 +743,12 @@ export async function syncUser({
       userRow = updated.rows[0];
     }
 
-    let referralEvent = null;
     if (startParam) {
-      referralEvent = await applyReferralAttribution(client, userRow, startParam);
-      if (referralEvent) {
-        const refreshed = await client.query(`SELECT * FROM users WHERE telegram_id = $1`, [uid]);
-        userRow = refreshed.rows[0];
-      }
+      await savePendingReferral(client, userRow, startParam);
     }
 
     await client.query("COMMIT");
 
-    if (referralEvent?.referrerTelegramId) {
-      sendReferralJoinedSms(referralEvent).catch(() => {});
-    }
     if (!userRow.wd_available_notified && Number(userRow.total_balance_usdt) >= 0.1) {
       maybeNotifyWithdrawalAvailable(uid).catch(() => {});
     }
@@ -861,7 +898,7 @@ export async function getHydratedUserState(telegramId, preloadedUserRow = null) 
   };
 }
 
-export async function startStarterMining(telegramId) {
+export async function startStarterMining(telegramId, startParam = null) {
   await initDb();
   const uid = String(telegramId).trim();
   const client = await pool.connect();
@@ -900,7 +937,12 @@ export async function startStarterMining(telegramId) {
       [accrued, rate, uid],
     );
 
+    const referralEvent = await creditPendingReferralOnMiningStart(client, row, startParam);
+
     await client.query("COMMIT");
+    if (referralEvent?.referrerTelegramId) {
+      sendReferralJoinedSms(referralEvent).catch(() => {});
+    }
     return await getHydratedUserState(uid);
   } catch (err) {
     await client.query("ROLLBACK");
@@ -1034,7 +1076,12 @@ export async function buyMiner(telegramId, machineId) {
       [uid, `Activated ${machine.name}`, machine.priceNum],
     );
 
+    const referralEvent = await creditPendingReferralOnMiningStart(client, row);
+
     await client.query("COMMIT");
+    if (referralEvent?.referrerTelegramId) {
+      sendReferralJoinedSms(referralEvent).catch(() => {});
+    }
     return await getHydratedUserState(uid);
   } catch (err) {
     await client.query("ROLLBACK");
