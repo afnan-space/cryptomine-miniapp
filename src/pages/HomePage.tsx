@@ -219,19 +219,6 @@ export default function HomePage() {
     }
   }, [user.telegramId, applyHydratedState]);
 
-  const PLAN_2_OR_HIGHER_IDS = new Set(["m10", "m6", "m4", "m3", "m1", "m8", "m7", "m2", "m9"]);
-  const ownedEntries = Object.entries(ownedLevels);
-  const hasPaidMiner = ownedEntries.some(([, lvl]) => lvl > 0);
-  const hasPlanOrDeposit = hasDeposited || depositBalanceUsdt > 0 || hasPaidMiner;
-  const hasPlan2OrHigher = ownedEntries.some(
-    ([id, lvl]) => PLAN_2_OR_HIGHER_IDS.has(id) && lvl > 0,
-  );
-  const withdrawBlockStage: "deposit" | "plan2" | null = !hasPlanOrDeposit
-    ? "deposit"
-    : !hasPlan2OrHigher
-      ? "plan2"
-      : null;
-
   const handleQuickAction = useCallback(
     (id: string) => {
       if (id === "referral") {
@@ -239,17 +226,11 @@ export default function HomePage() {
         setActiveTab("earn");
       } else if (id === "tasks") {
         setActiveTab("tasks");
-      } else if (id === "withdraw") {
-        if (withdrawBlockStage) {
-          setPlanPopupStage(withdrawBlockStage);
-          return;
-        }
-        setHomeWalletSheet("withdraw");
-      } else if (id === "deposit") {
-        setHomeWalletSheet("deposit");
+      } else if (id === "deposit" || id === "withdraw") {
+        setHomeWalletSheet(id);
       }
     },
-    [withdrawBlockStage],
+    [],
   );
   // the upgrade banner leads to the Miners Shop
   const handleUpgrade = useCallback(() => {
@@ -372,13 +353,7 @@ export default function HomePage() {
                   totalWithdrawnUsdt={totalWithdrawnUsdt}
                   historyItems={history}
                   subView={walletSubView}
-                  onSubViewChange={(view) => {
-                    if (view === "withdraw" && withdrawBlockStage) {
-                      setPlanPopupStage(withdrawBlockStage);
-                      return;
-                    }
-                    setWalletSubView(view);
-                  }}
+                  onSubViewChange={setWalletSubView}
                   onDepositCredited={async (payload) => {
                     if (payload.state) {
                       applyHydratedState(payload.state);

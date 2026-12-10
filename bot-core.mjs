@@ -24,7 +24,7 @@ const WELCOME_MARKUP = {
     [
       {
         text: "👉 [ Open Telegram App ] 📲",
-        web_app: { url: `${WEBAPP_URL}?v=4` },
+        web_app: { url: `${WEBAPP_URL}?v=5` },
       },
     ],
   ],
@@ -179,7 +179,7 @@ export async function configureBotMenu() {
       menu_button: {
         type: "web_app",
         text: "Open",
-        web_app: { url: `${WEBAPP_URL}?v=4` },
+        web_app: { url: `${WEBAPP_URL}?v=5` },
       },
     });
     console.log("Configured Telegram menu button ->", WEBAPP_URL);

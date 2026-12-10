@@ -606,6 +606,12 @@ export default function DepositWithdrawSheet({
       onNotify?.(`Withdrawal of ${submitAmount.toFixed(2)} USDT submitted!`);
     } catch (err: unknown) {
       if (err instanceof PurchasePlanRequiredError) {
+        if (widgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.reset(widgetIdRef.current);
+          } catch {}
+        }
+        setTurnstileToken(null);
         closeSheet();
         return;
       }
