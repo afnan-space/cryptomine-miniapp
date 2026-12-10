@@ -434,51 +434,66 @@ export default function HomePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="purchase-plan-popup-title"
-          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 px-3 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/60 px-4 pt-[calc(env(safe-area-inset-top,0px)+1.25rem)] backdrop-blur-sm"
           onClick={() => setPlanPopupStage(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-amber-400/50 bg-[#0d1426]/95 p-4 text-slate-100 shadow-[0_18px_45px_rgba(0,0,0,0.75)] backdrop-blur-xl animate-[slide-up-fade_0.22s_ease-out]"
+            className="relative w-full max-w-md overflow-hidden rounded-3xl border border-white/15 bg-gradient-to-b from-[#151e36] via-[#0e1528] to-[#0a0f1d] p-5 text-slate-100 shadow-[0_24px_60px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)] animate-[slide-up-fade_0.22s_ease-out]"
             onClick={(e) => e.stopPropagation()}
           >
+            <div
+              aria-hidden
+              className={`pointer-events-none absolute inset-x-0 top-0 h-1 ${
+                planPopupStage === "deposit"
+                  ? "bg-gradient-to-r from-sky-400 via-[#2f8bff] to-indigo-500"
+                  : "bg-gradient-to-r from-amber-300 via-gold-400 to-amber-500"
+              }`}
+            />
+
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-400/15 text-base">
-                  ⚡
+              <div className="min-w-0 flex-1">
+                <span
+                  className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-widest ${
+                    planPopupStage === "deposit"
+                      ? "bg-[#2f8bff]/15 text-sky-300 border border-[#2f8bff]/30"
+                      : "bg-amber-400/15 text-amber-300 border border-amber-400/30"
+                  }`}
+                >
+                  {planPopupStage === "deposit"
+                    ? tr("Withdrawal Locked", "Вывод закрыт")
+                    : tr("Plan #2 Required", "Требуется План №2")}
                 </span>
-                <div>
-                  <h3
-                    id="purchase-plan-popup-title"
-                    className="text-sm font-extrabold text-amber-300"
-                  >
-                    {planPopupStage === "deposit"
-                      ? tr("Deposit Required", "Требуется депозит")
-                      : tr("Purchase 2 Number Plan & Withdraw Now", "Купите План №2 и выводите сейчас")}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                    {planPopupStage === "deposit"
-                      ? tr(
-                          "Please make a deposit first to unlock withdrawals.",
-                          "Пожалуйста, сначала внесите депозит, чтобы открыть вывод средств.",
-                        )
-                      : tr(
-                          "Please purchase Plan #2 (Coal Miner — 5$) to unlock instant withdrawals.",
-                          "Пожалуйста, купите План №2 (Coal Miner — 5$), чтобы мгновенно вывести средства.",
-                        )}
-                  </p>
-                </div>
+                <h3
+                  id="purchase-plan-popup-title"
+                  className="mt-2 text-base font-extrabold tracking-tight text-white"
+                >
+                  {planPopupStage === "deposit"
+                    ? tr("Deposit Required", "Требуется депозит")
+                    : tr("Purchase 2 Number Plan & Withdraw Now", "Купите План №2 и выводите сейчас")}
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300/90">
+                  {planPopupStage === "deposit"
+                    ? tr(
+                        "Please make a deposit first to unlock withdrawals.",
+                        "Пожалуйста, сначала внесите депозит, чтобы открыть вывод средств.",
+                      )
+                    : tr(
+                        "Please purchase Plan #2 (Coal Miner — 5$) to unlock instant withdrawals.",
+                        "Пожалуйста, купите План №2 (Coal Miner — 5$), чтобы мгновенно вывести средства.",
+                      )}
+                </p>
               </div>
               <button
                 type="button"
                 aria-label="Close"
                 onClick={() => setPlanPopupStage(null)}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/5 text-xs font-bold text-slate-300 hover:bg-white/15 cursor-pointer"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-xs font-bold text-slate-300 transition-colors hover:bg-white/15 cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <div className="mt-3.5 flex items-center gap-2.5">
+            <div className="mt-4 flex items-center gap-2.5">
               {planPopupStage === "deposit" ? (
                 <>
                   <button
@@ -487,7 +502,7 @@ export default function HomePage() {
                       setPlanPopupStage(null);
                       setHomeWalletSheet("deposit");
                     }}
-                    className="flex-1 rounded-xl bg-gradient-to-b from-[#2f8bff] to-[#1468e8] py-2.5 text-xs font-extrabold text-white shadow-[0_4px_14px_rgba(29,123,245,0.35)] transition-all active:scale-95 cursor-pointer"
+                    className="flex-1 rounded-2xl bg-gradient-to-b from-[#3b96ff] to-[#1468e8] py-3 text-xs font-extrabold tracking-wide text-white shadow-[0_6px_18px_rgba(29,123,245,0.35)] transition-all hover:brightness-110 active:scale-[0.97] cursor-pointer"
                   >
                     {tr("Deposit Now", "Пополнить сейчас")}
                   </button>
@@ -500,7 +515,7 @@ export default function HomePage() {
                       setFocusMinerId(null);
                       setActiveTab("miners");
                     }}
-                    className="flex-1 rounded-xl border border-amber-400/45 bg-amber-400/15 py-2.5 text-xs font-bold text-amber-300 transition-all hover:bg-amber-400/25 active:scale-95 cursor-pointer"
+                    className="flex-1 rounded-2xl border border-white/15 bg-white/[0.06] py-3 text-xs font-bold text-slate-200 transition-all hover:bg-white/12 active:scale-[0.97] cursor-pointer"
                   >
                     {tr("View Plans", "Планы")}
                   </button>
@@ -516,7 +531,7 @@ export default function HomePage() {
                       setFocusMinerId("m10");
                       setActiveTab("miners");
                     }}
-                    className="flex-1 rounded-xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-2.5 text-xs font-extrabold text-navy-950 shadow-[0_4px_14px_rgba(255,201,60,0.3)] transition-all active:scale-95 cursor-pointer"
+                    className="flex-1 rounded-2xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-3 text-xs font-extrabold tracking-wide text-navy-950 shadow-[0_6px_18px_rgba(255,201,60,0.32)] transition-all hover:brightness-105 active:scale-[0.97] cursor-pointer"
                   >
                     {tr("Purchase 2 Number Plan", "Купить План №2")}
                   </button>
@@ -526,7 +541,7 @@ export default function HomePage() {
                       setPlanPopupStage(null);
                       setHomeWalletSheet("deposit");
                     }}
-                    className="flex-1 rounded-xl border border-[#2f8bff]/50 bg-[#2f8bff]/20 py-2.5 text-xs font-bold text-sky-300 transition-all hover:bg-[#2f8bff]/30 active:scale-95 cursor-pointer"
+                    className="flex-1 rounded-2xl border border-[#2f8bff]/45 bg-[#2f8bff]/18 py-3 text-xs font-bold text-sky-300 transition-all hover:bg-[#2f8bff]/28 active:scale-[0.97] cursor-pointer"
                   >
                     {tr("Deposit Now", "Пополнить")}
                   </button>
