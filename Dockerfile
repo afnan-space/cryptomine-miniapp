@@ -26,4 +26,4 @@ COPY --from=builder /app/src/assets/bot-welcome.mp4 /app/src/assets/bot-welcome.
 COPY --from=builder /app/src/assets/customer-review-template.jpg /app/src/assets/customer-review-template.jpg
 COPY --from=builder /app/src/assets/receipt-font.ttf /app/src/assets/receipt-font.ttf
 EXPOSE 80
-CMD sh -c "node /app/server.mjs & node /app/bot.mjs & node /app/admin-bot.mjs & exec nginx -g 'daemon off;'"
+CMD sh -c "(while true; do node /app/server.mjs; sleep 2; done) & (while true; do node /app/bot.mjs; sleep 2; done) & (while true; do node /app/admin-bot.mjs; sleep 2; done) & exec nginx -g 'daemon off;'"

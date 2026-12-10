@@ -106,6 +106,7 @@ async function callAdminApi(method, body) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
   });
   return res.json();
 }
@@ -124,6 +125,7 @@ async function notifyUserViaMainBot(telegramId, text, replyMarkup = undefined) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15_000),
     });
     const data = await res.json();
     const desc = String(data?.description || "").toLowerCase();
@@ -153,6 +155,7 @@ async function sendBroadcastPhotoToUser(telegramId, draft) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
       });
       const data = await res.json();
       const desc = String(data?.description || "").toLowerCase();
@@ -177,7 +180,11 @@ async function sendBroadcastPhotoToUser(telegramId, draft) {
       form.append("reply_markup", JSON.stringify(replyMarkup));
     }
 
-    const res = await fetch(`${USER_API}/sendPhoto`, { method: "POST", body: form });
+    const res = await fetch(`${USER_API}/sendPhoto`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(20_000),
+    });
     const data = await res.json();
     if (data?.ok && Array.isArray(data.result?.photo) && data.result.photo.length > 0) {
       draft.userBotPhotoFileId = data.result.photo[data.result.photo.length - 1].file_id;
@@ -1294,7 +1301,7 @@ async function handleCallbackQuery(cb) {
       callback_query_id: cb.id,
       text: `⚠️ ${err?.message || "Action failed"}`,
       show_alert: true,
-    });
+    }).catch(() => {});
   }
 }
 
@@ -1302,7 +1309,9 @@ async function fetchTelegramAdminPhoto(fileId) {
   const fileInfo = await callAdminApi("getFile", { file_id: fileId });
   const filePath = fileInfo?.result?.file_path;
   if (!filePath) throw new Error("Failed to read photo file from Telegram");
-  const resp = await fetch(`${ADMIN_FILE_API}/${filePath}`);
+  const resp = await fetch(`${ADMIN_FILE_API}/${filePath}`, {
+    signal: AbortSignal.timeout(20_000),
+  });
   if (!resp.ok) throw new Error("Failed to download photo bytes");
   const arrayBuf = await resp.arrayBuffer();
   const ext = filePath.split(".").pop()?.toLowerCase() || "jpg";
@@ -1526,26 +1535,44 @@ async function startAdminBot() {
         `${ADMIN_API}/getUpdates?timeout=25&offset=${offset}&allowed_updates=${encodeURIComponent(
           JSON.stringify(["message", "callback_query"]),
         )}`,
+        { signal: AbortSignal.timeout(35_000) },
       );
       const data = await res.json();
       if (data?.ok && Array.isArray(data.result)) {
         for (const update of data.result) {
           offset = Math.max(offset, update.update_id + 1);
-          if (update.callback_query) {
-            await handleCallbackQuery(update.callback_query);
-          } else if (update.message) {
-            await handleMessage(update.message);
+          try {
+            if (update.callback_query) {
+              await handleCallbackQuery(update.callback_query);
+            } else if (update.message) {
+              await handleMessage(update.message);
+            }
+          } catch (updErr) {
+            console.error("Admin Bot update handler error:", updErr?.message || updErr);
           }
         }
       } else {
+        if (data && data.ok === false) {
+          console.warn("Admin Bot getUpdates non-ok:", data.error_code, data.description);
+        }
         await new Promise((r) => setTimeout(r, 2000));
       }
     } catch (err) {
-      console.error("Admin Bot poll error:", err?.message || err);
-      await new Promise((r) => setTimeout(r, 3000));
+      if (err?.name !== "TimeoutError" && err?.name !== "AbortError") {
+        console.error("Admin Bot poll error:", err?.message || err);
+      }
+      await new Promise((r) => setTimeout(r, 2000));
     }
   }
 }
+
+process.on("uncaughtException", (err) => {
+  console.error("Admin Bot uncaught exception (kept alive):", err?.message || err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("Admin Bot unhandled rejection (kept alive):", reason);
+});
 
 startAdminBot().catch((err) => {
   console.error("Fatal Admin Bot startup error:", err);
