@@ -88,7 +88,6 @@ export default function HomePage() {
   const [referrals, setReferrals] = useState<DbReferralItem[]>([]);
   const [history, setHistory] = useState<DbTransactionItem[]>([]);
   const [hasDeposited, setHasDeposited] = useState(false);
-  const [withdrawCount, setWithdrawCount] = useState<number>(0);
   const [planPopupOpen, setPlanPopupOpen] = useState<boolean>(false);
   const [giftBoxesAvailable, setGiftBoxesAvailable] = useState<number>(MINING_DATA.giftBoxesAvailable);
   const [dailyBoxesOpened, setDailyBoxesOpened] = useState<number>(0);
@@ -117,7 +116,6 @@ export default function HomePage() {
     setTotalRefer(u.totalRefer);
     setReferralBonusUsdt(u.referralBonusUsdt);
     setHasDeposited(u.hasDeposited);
-    setWithdrawCount(u.withdrawCount ?? 0);
     setGiftBoxesAvailable(u.giftBoxesAvailable);
     setDailyBoxesOpened(u.dailyBoxesOpened ?? 0);
     setOwnedLevels(u.ownedMiners || {});
@@ -222,11 +220,7 @@ export default function HomePage() {
 
   const hasPaidMiner = Object.values(ownedLevels).some((lvl) => lvl > 0);
   const hasPlanOrDeposit = hasDeposited || depositBalanceUsdt > 0 || hasPaidMiner;
-  const effectiveWithdrawCount = Math.max(
-    withdrawCount,
-    history.filter((tx) => tx.type === "withdraw" && tx.status !== "Rejected").length,
-  );
-  const requiresPlanForWithdraw = effectiveWithdrawCount >= 1 && !hasPlanOrDeposit;
+  const requiresPlanForWithdraw = !hasPlanOrDeposit;
 
   const handleQuickAction = useCallback(
     (id: string) => {
@@ -471,8 +465,8 @@ export default function HomePage() {
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">
                     {tr(
-                      "Your 1st free withdrawal has been used. Deposit or purchase a mining plan to unlock further withdrawals.",
-                      "Первый бесплатный вывод уже использован. Пополните баланс или купите майнер, чтобы продолжить вывод средств.",
+                      "Please make a deposit or purchase a mining plan to unlock withdrawals.",
+                      "Пожалуйста, внесите депозит или купите майнинг-план, чтобы открыть вывод средств.",
                     )}
                   </p>
                 </div>

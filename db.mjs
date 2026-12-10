@@ -263,6 +263,20 @@ export async function initDb() {
           ON CONFLICT (key) DO NOTHING;
         `);
         }
+        const promoBoxRes = await ddlClient.query(
+          `SELECT value FROM app_settings WHERE key = 'gift_box_bonus_grant_v1'`,
+        );
+        if (promoBoxRes.rows.length === 0) {
+          await ddlClient.query(`
+          UPDATE users
+          SET gift_boxes_available = gift_boxes_available + 1,
+              opened_boxes = '{}'::jsonb,
+              updated_at = NOW();
+          INSERT INTO app_settings (key, value)
+          VALUES ('gift_box_bonus_grant_v1', '{"done":true}'::jsonb)
+          ON CONFLICT (key) DO NOTHING;
+        `);
+        }
         await ddlClient.query("COMMIT");
       } catch (err) {
         await ddlClient.query("ROLLBACK").catch(() => {});
@@ -1140,25 +1154,9 @@ export async function openGiftBox(telegramId, boxId) {
       openedCount = Number(cntRes.rows[0]?.cnt) || 0;
     }
 
-    const isPremium = Boolean(row.is_telegram_premium);
-    let rewardType = "usdt";
-    let rewardUsd = 0;
-    let rewardCoins = 0;
-
-    if (openedCount === 0) {
-      rewardType = "usdt";
-      rewardUsd = isPremium ? 0.1 : 0.01;
-    } else if (openedCount === 1) {
-      rewardType = "coins";
-      rewardCoins = isPremium ? 50 : 20;
-    } else if (openedCount === 2) {
-      rewardType = "usdt";
-      rewardUsd = 0.01;
-    } else {
-      // Referral gift boxes (same for Premium and Non-Premium users): 10..30 coins
-      rewardType = "coins";
-      rewardCoins = randomInt(10, 31);
-    }
+    const rewardType = "usdt";
+    const rewardUsd = Math.round((randomInt(212, 501) / 100) * 100) / 100;
+    const rewardCoins = 0;
 
     const rewardPayload = { rewardType, rewardUsd, rewardCoins };
     const opened = { ...(row.opened_boxes || {}), [safeBoxId]: rewardPayload };
@@ -1982,9 +1980,7 @@ export async function submitWithdraw({
     }
 
     const limitRes = await client.query(
-      `SELECT
-         COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW()))::int AS today_count,
-         COUNT(*)::int AS total_withdraw_count
+      `SELECT COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW()))::int AS today_count
        FROM transactions
        WHERE telegram_id = $1
          AND type = 'withdraw'
@@ -1992,7 +1988,6 @@ export async function submitWithdraw({
       [uid],
     );
     const todayWithdrawCount = Number(limitRes.rows[0]?.today_count) || 0;
-    const totalWithdrawCount = Number(limitRes.rows[0]?.total_withdraw_count) || 0;
 
     const hasPaidMiner = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
     const hasDepositedOrPlan =
@@ -2000,8 +1995,8 @@ export async function submitWithdraw({
       Number(row.deposit_balance_usdt) > 0 ||
       hasPaidMiner;
 
-    if (totalWithdrawCount >= 1 && !hasDepositedOrPlan) {
-      const err = new Error("Please purchase a plan or make a deposit to unlock your 2nd withdrawal.");
+    if (!hasDepositedOrPlan) {
+      const err = new Error("Please make a deposit or purchase a plan to unlock withdrawals.");
       err.code = "PURCHASE_PLAN_REQUIRED";
       throw err;
     }
