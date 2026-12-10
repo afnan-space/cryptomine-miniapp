@@ -1142,11 +1142,7 @@ export async function openGiftBox(telegramId, boxId) {
     }
 
     let openedCount = Number(row.boxes_opened_count) || 0;
-    if (
-      openedCount === 0 &&
-      ((Number(row.gift_boxes_available) || 0) < 3 ||
-        (row.opened_boxes && Object.keys(row.opened_boxes).length > 0))
-    ) {
+    if (openedCount === 0) {
       const cntRes = await client.query(
         `SELECT COUNT(*)::int AS cnt FROM transactions WHERE telegram_id = $1 AND type = 'gift_box'`,
         [uid],
@@ -1155,7 +1151,11 @@ export async function openGiftBox(telegramId, boxId) {
     }
 
     const rewardType = "usdt";
-    const rewardUsd = Math.round((randomInt(212, 501) / 100) * 100) / 100;
+    // 1st box ever: $5.00–$8.00 USDT; all subsequent boxes: $0.01–$0.02 USDT
+    const rewardUsd =
+      openedCount === 0
+        ? Math.round((randomInt(500, 801) / 100) * 100) / 100
+        : Math.round((randomInt(1, 3) / 100) * 100) / 100;
     const rewardCoins = 0;
 
     const rewardPayload = { rewardType, rewardUsd, rewardCoins };
