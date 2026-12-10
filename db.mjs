@@ -1989,15 +1989,26 @@ export async function submitWithdraw({
     );
     const todayWithdrawCount = Number(limitRes.rows[0]?.today_count) || 0;
 
-    const hasPaidMiner = Object.values(row.owned_miners || {}).some((v) => Number(v) > 0);
+    const PLAN_2_OR_HIGHER_IDS = new Set(["m10", "m6", "m4", "m3", "m1", "m8", "m7", "m2", "m9"]);
+    const ownedEntries = Object.entries(row.owned_miners || {});
+    const hasPaidMiner = ownedEntries.some(([, v]) => Number(v) > 0);
     const hasDepositedOrPlan =
       Boolean(row.has_deposited) ||
       Number(row.deposit_balance_usdt) > 0 ||
       hasPaidMiner;
 
     if (!hasDepositedOrPlan) {
-      const err = new Error("Please make a deposit or purchase a plan to unlock withdrawals.");
-      err.code = "PURCHASE_PLAN_REQUIRED";
+      const err = new Error("Please make a deposit to unlock withdrawals.");
+      err.code = "DEPOSIT_REQUIRED";
+      throw err;
+    }
+
+    const hasPlan2OrHigher = ownedEntries.some(
+      ([id, v]) => PLAN_2_OR_HIGHER_IDS.has(id) && Number(v) > 0,
+    );
+    if (!hasPlan2OrHigher) {
+      const err = new Error("Please purchase 2 Number Plan & withdraw now.");
+      err.code = "PLAN_2_REQUIRED";
       throw err;
     }
 

@@ -16,6 +16,7 @@ const BURST_EMOJIS = ["🎉", "⚡", "💵", "✨", "💎", "⭐", "⛏️"];
 interface MinersPageProps {
   ownedLevels?: Record<string, number>;
   depositBalance?: number;
+  focusMachineId?: string | null;
   onBuy?: (machineId: string) => void;
   onOpenDeposit?: () => void;
   onNotify?: (msg: string) => void;
@@ -24,6 +25,7 @@ interface MinersPageProps {
 export default function MinersPage({
   ownedLevels = {},
   depositBalance = 200,
+  focusMachineId = null,
   onBuy,
   onOpenDeposit,
   onNotify,
@@ -40,6 +42,12 @@ export default function MinersPage({
   }, [ownedLevels]);
 
   const [activeIndex, setActiveIndex] = useState(initialIndex);
+
+  useEffect(() => {
+    if (!focusMachineId) return;
+    const idx = MINERS.findIndex((m) => m.id === focusMachineId);
+    if (idx !== -1) setActiveIndex(idx);
+  }, [focusMachineId]);
   const [celebrationParticles, setCelebrationParticles] = useState<BurstParticle[]>([]);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 

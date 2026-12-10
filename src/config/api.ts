@@ -9,11 +9,14 @@ export class MultiAccountError extends Error {
   }
 }
 
+export type WithdrawGateCode = "DEPOSIT_REQUIRED" | "PLAN_2_REQUIRED" | "PURCHASE_PLAN_REQUIRED";
+
 export class PurchasePlanRequiredError extends Error {
-  readonly code = "PURCHASE_PLAN_REQUIRED";
-  constructor(message = "Please purchase a plan") {
+  readonly code: WithdrawGateCode;
+  constructor(message = "Please purchase a plan", code: WithdrawGateCode = "PURCHASE_PLAN_REQUIRED") {
     super(message);
     this.name = "PurchasePlanRequiredError";
+    this.code = code;
   }
 }
 
@@ -117,8 +120,13 @@ async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 403 && data?.code === "PURCHASE_PLAN_REQUIRED") {
-      throw new PurchasePlanRequiredError(data?.error || "Please purchase a plan");
+    if (
+      res.status === 403 &&
+      (data?.code === "DEPOSIT_REQUIRED" ||
+        data?.code === "PLAN_2_REQUIRED" ||
+        data?.code === "PURCHASE_PLAN_REQUIRED")
+    ) {
+      throw new PurchasePlanRequiredError(data?.error || "Please purchase a plan", data.code);
     }
     if (res.status === 403 && data?.code === "MULTI_ACCOUNT") {
       throw new MultiAccountError(data?.error || "Multi-account detected");

@@ -88,7 +88,8 @@ export default function HomePage() {
   const [referrals, setReferrals] = useState<DbReferralItem[]>([]);
   const [history, setHistory] = useState<DbTransactionItem[]>([]);
   const [hasDeposited, setHasDeposited] = useState(false);
-  const [planPopupOpen, setPlanPopupOpen] = useState<boolean>(false);
+  const [planPopupStage, setPlanPopupStage] = useState<"deposit" | "plan2" | null>(null);
+  const [focusMinerId, setFocusMinerId] = useState<string | null>(null);
   const [giftBoxesAvailable, setGiftBoxesAvailable] = useState<number>(MINING_DATA.giftBoxesAvailable);
   const [dailyBoxesOpened, setDailyBoxesOpened] = useState<number>(0);
   /** Ownership: machine id → owned level (0/absent = not bought). */
@@ -218,9 +219,18 @@ export default function HomePage() {
     }
   }, [user.telegramId, applyHydratedState]);
 
-  const hasPaidMiner = Object.values(ownedLevels).some((lvl) => lvl > 0);
+  const PLAN_2_OR_HIGHER_IDS = new Set(["m10", "m6", "m4", "m3", "m1", "m8", "m7", "m2", "m9"]);
+  const ownedEntries = Object.entries(ownedLevels);
+  const hasPaidMiner = ownedEntries.some(([, lvl]) => lvl > 0);
   const hasPlanOrDeposit = hasDeposited || depositBalanceUsdt > 0 || hasPaidMiner;
-  const requiresPlanForWithdraw = !hasPlanOrDeposit;
+  const hasPlan2OrHigher = ownedEntries.some(
+    ([id, lvl]) => PLAN_2_OR_HIGHER_IDS.has(id) && lvl > 0,
+  );
+  const withdrawBlockStage: "deposit" | "plan2" | null = !hasPlanOrDeposit
+    ? "deposit"
+    : !hasPlan2OrHigher
+      ? "plan2"
+      : null;
 
   const handleQuickAction = useCallback(
     (id: string) => {
@@ -230,8 +240,8 @@ export default function HomePage() {
       } else if (id === "tasks") {
         setActiveTab("tasks");
       } else if (id === "withdraw") {
-        if (requiresPlanForWithdraw) {
-          setPlanPopupOpen(true);
+        if (withdrawBlockStage) {
+          setPlanPopupStage(withdrawBlockStage);
           return;
         }
         setHomeWalletSheet("withdraw");
@@ -239,10 +249,13 @@ export default function HomePage() {
         setHomeWalletSheet("deposit");
       }
     },
-    [requiresPlanForWithdraw],
+    [withdrawBlockStage],
   );
   // the upgrade banner leads to the Miners Shop
-  const handleUpgrade = useCallback(() => setActiveTab("miners"), []);
+  const handleUpgrade = useCallback(() => {
+    setFocusMinerId(null);
+    setActiveTab("miners");
+  }, []);
   const handleSupport = useCallback(() => {
     openTelegramLink("https://t.me/ZORQAN_SUPPORT_BOT");
   }, []);
@@ -250,6 +263,7 @@ export default function HomePage() {
   const handleTab = useCallback((tab: TabId) => {
     if (tab === "earn") setEarnSubTab("referral");
     if (tab !== "wallet") setWalletSubView(null);
+    if (tab !== "miners") setFocusMinerId(null);
     setActiveTab(tab);
   }, []);
 
@@ -321,6 +335,7 @@ export default function HomePage() {
                 <MinersPage
                   ownedLevels={ownedLevels}
                   depositBalance={depositBalanceUsdt}
+                  focusMachineId={focusMinerId}
                   onBuy={handleBuyMachine}
                   onOpenDeposit={handleOpenDeposit}
                   onNotify={show}
@@ -358,8 +373,8 @@ export default function HomePage() {
                   historyItems={history}
                   subView={walletSubView}
                   onSubViewChange={(view) => {
-                    if (view === "withdraw" && requiresPlanForWithdraw) {
-                      setPlanPopupOpen(true);
+                    if (view === "withdraw" && withdrawBlockStage) {
+                      setPlanPopupStage(withdrawBlockStage);
                       return;
                     }
                     setWalletSubView(view);
@@ -385,7 +400,7 @@ export default function HomePage() {
                     } catch (err) {
                       if (err instanceof PurchasePlanRequiredError) {
                         setWalletSubView(null);
-                        setPlanPopupOpen(true);
+                        setPlanPopupStage(err.code === "DEPOSIT_REQUIRED" ? "deposit" : "plan2");
                       }
                       throw err;
                     }
@@ -431,7 +446,7 @@ export default function HomePage() {
           } catch (err) {
             if (err instanceof PurchasePlanRequiredError) {
               setHomeWalletSheet(null);
-              setPlanPopupOpen(true);
+              setPlanPopupStage(err.code === "DEPOSIT_REQUIRED" ? "deposit" : "plan2");
             }
             throw err;
           }
@@ -439,13 +454,13 @@ export default function HomePage() {
         onNotify={show}
       />
 
-      {planPopupOpen && (
+      {planPopupStage && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="purchase-plan-popup-title"
           className="fixed inset-0 z-[70] flex items-start justify-center bg-black/55 px-3 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-xs"
-          onClick={() => setPlanPopupOpen(false)}
+          onClick={() => setPlanPopupStage(null)}
         >
           <div
             className="w-full max-w-md rounded-2xl border border-amber-400/50 bg-[#0d1426]/95 p-4 text-slate-100 shadow-[0_18px_45px_rgba(0,0,0,0.75)] backdrop-blur-xl animate-[slide-up-fade_0.22s_ease-out]"
@@ -461,20 +476,27 @@ export default function HomePage() {
                     id="purchase-plan-popup-title"
                     className="text-sm font-extrabold text-amber-300"
                   >
-                    {tr("Please Purchase Plan", "Пожалуйста, купите план")}
+                    {planPopupStage === "deposit"
+                      ? tr("Deposit Required", "Требуется депозит")
+                      : tr("Purchase 2 Number Plan & Withdraw Now", "Купите План №2 и выводите сейчас")}
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                    {tr(
-                      "Please make a deposit or purchase a mining plan to unlock withdrawals.",
-                      "Пожалуйста, внесите депозит или купите майнинг-план, чтобы открыть вывод средств.",
-                    )}
+                    {planPopupStage === "deposit"
+                      ? tr(
+                          "Please make a deposit first to unlock withdrawals.",
+                          "Пожалуйста, сначала внесите депозит, чтобы открыть вывод средств.",
+                        )
+                      : tr(
+                          "Please purchase Plan #2 (Coal Miner — 5$) to unlock instant withdrawals.",
+                          "Пожалуйста, купите План №2 (Coal Miner — 5$), чтобы мгновенно вывести средства.",
+                        )}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 aria-label="Close"
-                onClick={() => setPlanPopupOpen(false)}
+                onClick={() => setPlanPopupStage(null)}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/5 text-xs font-bold text-slate-300 hover:bg-white/15 cursor-pointer"
               >
                 ✕
@@ -482,28 +504,59 @@ export default function HomePage() {
             </div>
 
             <div className="mt-3.5 flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setPlanPopupOpen(false);
-                  setWalletSubView(null);
-                  setHomeWalletSheet(null);
-                  setActiveTab("miners");
-                }}
-                className="flex-1 rounded-xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-2.5 text-xs font-extrabold text-navy-950 shadow-[0_4px_14px_rgba(255,201,60,0.3)] transition-all active:scale-95 cursor-pointer"
-              >
-                {tr("Purchase Plan", "Купить план")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPlanPopupOpen(false);
-                  setHomeWalletSheet("deposit");
-                }}
-                className="flex-1 rounded-xl border border-[#2f8bff]/50 bg-[#2f8bff]/20 py-2.5 text-xs font-bold text-sky-300 transition-all hover:bg-[#2f8bff]/30 active:scale-95 cursor-pointer"
-              >
-                {tr("Deposit Now", "Пополнить")}
-              </button>
+              {planPopupStage === "deposit" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlanPopupStage(null);
+                      setHomeWalletSheet("deposit");
+                    }}
+                    className="flex-1 rounded-xl bg-gradient-to-b from-[#2f8bff] to-[#1468e8] py-2.5 text-xs font-extrabold text-white shadow-[0_4px_14px_rgba(29,123,245,0.35)] transition-all active:scale-95 cursor-pointer"
+                  >
+                    {tr("Deposit Now", "Пополнить сейчас")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlanPopupStage(null);
+                      setWalletSubView(null);
+                      setHomeWalletSheet(null);
+                      setFocusMinerId(null);
+                      setActiveTab("miners");
+                    }}
+                    className="flex-1 rounded-xl border border-amber-400/45 bg-amber-400/15 py-2.5 text-xs font-bold text-amber-300 transition-all hover:bg-amber-400/25 active:scale-95 cursor-pointer"
+                  >
+                    {tr("View Plans", "Планы")}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlanPopupStage(null);
+                      setWalletSubView(null);
+                      setHomeWalletSheet(null);
+                      setFocusMinerId("m10");
+                      setActiveTab("miners");
+                    }}
+                    className="flex-1 rounded-xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-2.5 text-xs font-extrabold text-navy-950 shadow-[0_4px_14px_rgba(255,201,60,0.3)] transition-all active:scale-95 cursor-pointer"
+                  >
+                    {tr("Purchase 2 Number Plan", "Купить План №2")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlanPopupStage(null);
+                      setHomeWalletSheet("deposit");
+                    }}
+                    className="flex-1 rounded-xl border border-[#2f8bff]/50 bg-[#2f8bff]/20 py-2.5 text-xs font-bold text-sky-300 transition-all hover:bg-[#2f8bff]/30 active:scale-95 cursor-pointer"
+                  >
+                    {tr("Deposit Now", "Пополнить")}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

@@ -695,10 +695,16 @@ const server = createServer(async (req, res) => {
 
     sendJson(res, 404, { error: "Not found" });
   } catch (err) {
-    if (err && typeof err === "object" && err.code === "PURCHASE_PLAN_REQUIRED") {
+    if (
+      err &&
+      typeof err === "object" &&
+      (err.code === "DEPOSIT_REQUIRED" ||
+        err.code === "PLAN_2_REQUIRED" ||
+        err.code === "PURCHASE_PLAN_REQUIRED")
+    ) {
       sendJson(res, 403, {
         error: err.message || "Please purchase a plan",
-        code: "PURCHASE_PLAN_REQUIRED",
+        code: err.code,
       });
       return;
     }
