@@ -173,6 +173,8 @@ export default function DepositWithdrawSheet({
   const [withdrawSubmitting, setWithdrawSubmitting] = useState(false);
   const [preparingFreeWithdraw, setPreparingFreeWithdraw] = useState(false);
   const [adTasksDone, setAdTasksDone] = useState<boolean[]>([false, false, false, false, false]);
+  const [adAttempts, setAdAttempts] = useState<number[]>([0, 0, 0, 0, 0]);
+  const [adPromptMsg, setAdPromptMsg] = useState<string | null>(null);
   const [activeAdIdx, setActiveAdIdx] = useState<number | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const turnstileRef = useRef<HTMLDivElement | null>(null);
@@ -185,6 +187,8 @@ export default function DepositWithdrawSheet({
       setSheetPhase("up");
       setWithdrawAmount("");
       setAdTasksDone([false, false, false, false, false]);
+      setAdAttempts([0, 0, 0, 0, 0]);
+      setAdPromptMsg(null);
       setActiveAdIdx(null);
       setPreparingFreeWithdraw(false);
       setDepositError(null);
@@ -520,6 +524,8 @@ export default function DepositWithdrawSheet({
       setSheetStep(1);
       setSheetPhase("up");
       setAdTasksDone([false, false, false, false, false]);
+      setAdAttempts([0, 0, 0, 0, 0]);
+      setAdPromptMsg(null);
       setActiveAdIdx(null);
     }, 220);
   };
@@ -609,6 +615,8 @@ export default function DepositWithdrawSheet({
       setWithdrawAmount("");
       setWithdrawAddress("");
       setAdTasksDone([false, false, false, false, false]);
+      setAdAttempts([0, 0, 0, 0, 0]);
+      setAdPromptMsg(null);
       closeSheet();
       onNotify?.(
         tr(
@@ -659,6 +667,8 @@ export default function DepositWithdrawSheet({
         });
       }
       setAdTasksDone([false, false, false, false, false]);
+      setAdAttempts([0, 0, 0, 0, 0]);
+      setAdPromptMsg(null);
       setActiveAdIdx(null);
       transitionToStep(3);
     } catch (err: unknown) {
@@ -682,6 +692,7 @@ export default function DepositWithdrawSheet({
     }
 
     setActiveAdIdx(idx);
+    const pleaseClickMsg = tr("Please click ads", "Пожалуйста, нажмите на рекламу");
     try {
       const controller = adsgram.init({ blockId: ADSGRAM_BLOCK_ID });
       const result = await controller.show();
@@ -690,6 +701,14 @@ export default function DepositWithdrawSheet({
           result.description ||
             tr("Please watch the complete ad", "Досмотрите рекламу до конца"),
         );
+      }
+
+      // First watch requires user to click/watch a 2nd time before completing
+      if ((adAttempts[idx] ?? 0) < 1) {
+        setAdAttempts((prev) => prev.map((count, i) => (i === idx ? count + 1 : count)));
+        setAdPromptMsg(pleaseClickMsg);
+        onNotify?.(pleaseClickMsg);
+        return;
       }
 
       if (telegramId) {
@@ -710,6 +729,7 @@ export default function DepositWithdrawSheet({
         }
       }
 
+      setAdPromptMsg(null);
       const nextState = adTasksDone.map((done, i) => (i === idx ? true : done));
       setAdTasksDone(nextState);
       const completed = nextState.filter(Boolean).length;
@@ -718,6 +738,17 @@ export default function DepositWithdrawSheet({
         await submitFinalWithdraw();
       }
     } catch (err: unknown) {
+      const isNonErrorClose =
+        typeof err === "object" &&
+        err !== null &&
+        "error" in err &&
+        (err as { error?: boolean }).error === false;
+      if (isNonErrorClose && (adAttempts[idx] ?? 0) < 1) {
+        setAdAttempts((prev) => prev.map((count, i) => (i === idx ? count + 1 : count)));
+        setAdPromptMsg(pleaseClickMsg);
+        onNotify?.(pleaseClickMsg);
+        return;
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -1220,9 +1251,16 @@ export default function DepositWithdrawSheet({
               </div>
 
               {/* 5 Ad Tasks List */}
+              {adPromptMsg && (
+                <div className="rounded-xl border border-amber-400/45 bg-amber-500/15 px-3.5 py-2 text-center text-xs font-extrabold text-amber-300">
+                  {adPromptMsg}
+                </div>
+              )}
+
               <div className="flex flex-col gap-2.5">
                 {adTasksDone.map((done, idx) => {
                   const isPlaying = activeAdIdx === idx;
+                  const needsSecondWatch = !done && (adAttempts[idx] ?? 0) > 0;
                   return (
                     <div
                       key={idx}
@@ -1257,10 +1295,12 @@ export default function DepositWithdrawSheet({
                           <p className="text-xs font-extrabold text-white">
                             {tr(`Watch Ad #${idx + 1}`, `Реклама №${idx + 1}`)}
                           </p>
-                          <p className="text-[11px] text-slate-400">
+                          <p className={`text-[11px] ${needsSecondWatch ? "font-semibold text-amber-300" : "text-slate-400"}`}>
                             {done
                               ? tr("Completed", "Выполнено")
-                              : tr("Watch short ad task", "Посмотрите короткую рекламу")}
+                              : needsSecondWatch
+                                ? tr("Please click ads", "Пожалуйста, нажмите на рекламу")
+                                : tr("Watch short ad task", "Посмотрите короткую рекламу")}
                           </p>
                         </div>
                       </div>
