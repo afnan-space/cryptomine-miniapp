@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconCheck, IconChevronRight } from "../components/icons";
 import { verifyChannelsApi, type ChannelItem } from "../config/api";
 import { useLang } from "../i18n/LanguageContext";
@@ -39,6 +39,20 @@ export default function ChannelJoinGate({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const list = channels.length > 0 ? channels : DEFAULT_CHANNELS;
+  const initialUnjoinedIdsRef = useRef<Set<string> | null>(null);
+  if (initialUnjoinedIdsRef.current === null) {
+    initialUnjoinedIdsRef.current = new Set(
+      list.filter((ch) => !ch.joined).map((ch) => ch.id),
+    );
+  }
+
+  const unjoinedNow = list.filter((ch) => !ch.joined);
+  const visibleChannels =
+    unjoinedNow.length > 0
+      ? unjoinedNow
+      : list.filter((ch) => initialUnjoinedIdsRef.current?.has(ch.id));
+  const displayChannels = visibleChannels.length > 0 ? visibleChannels : list;
+  const isSingleChannel = displayChannels.length === 1;
 
   useEffect(() => {
     const refreshSilently = () => {
@@ -76,11 +90,17 @@ export default function ChannelJoinGate({
         onVerified();
         return;
       }
+      const remainingCount = res.channels ? res.channels.filter((c) => !c.joined).length : displayChannels.length;
       setErrorMsg(
-        tr(
-          "Please join both channels first, then tap Verify.",
-          "Пожалуйста, сначала подпишитесь на оба канала, затем нажмите Проверить.",
-        ),
+        remainingCount === 1
+          ? tr(
+              "Please join the channel first, then tap Verify.",
+              "Пожалуйста, сначала подпишитесь на канал, затем нажмите Проверить.",
+            )
+          : tr(
+              "Please join both channels first, then tap Verify.",
+              "Пожалуйста, сначала подпишитесь на оба канала, затем нажмите Проверить.",
+            ),
       );
     } catch (err) {
       setErrorMsg(
@@ -109,18 +129,25 @@ export default function ChannelJoinGate({
             10$ Promotion
           </span>
           <h1 className="mt-3 text-xl font-extrabold tracking-tight text-white">
-            {tr("Join Official Channels", "Подпишитесь на каналы")}
+            {isSingleChannel
+              ? tr("Join Official Channel", "Подпишитесь на канал")
+              : tr("Join Official Channels", "Подпишитесь на каналы")}
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-slate-300/85">
-            {tr(
-              "Join both channels below and click Verify to unlock your mining dashboard.",
-              "Подпишитесь на оба канала ниже и нажмите «Проверить», чтобы открыть панель майнинга.",
-            )}
+            {isSingleChannel
+              ? tr(
+                  "Join the channel below and click Verify to unlock your mining dashboard.",
+                  "Подпишитесь на канал ниже и нажмите «Проверить», чтобы открыть панель майнинга.",
+                )
+              : tr(
+                  "Join both channels below and click Verify to unlock your mining dashboard.",
+                  "Подпишитесь на оба канала ниже и нажмите «Проверить», чтобы открыть панель майнинга.",
+                )}
           </p>
         </div>
 
         <div className="mt-5 flex flex-col gap-3">
-          {list.map((ch, idx) => (
+          {displayChannels.map((ch, idx) => (
             <button
               key={ch.id || idx}
               type="button"
