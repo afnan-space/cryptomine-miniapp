@@ -194,6 +194,59 @@ export default function HomePage() {
     applyHydratedState,
   ]);
 
+  // Show 3 Adsgram ads after entering dashboard: at 5s, 30s, and 1 minute
+  const timedAdQueueRef = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    if (channelGate !== "verified") return;
+    let cancelled = false;
+    const visCleanups: (() => void)[] = [];
+
+    const waitUntilVisible = () => {
+      if (document.visibilityState === "visible") return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const onVis = () => {
+          if (document.visibilityState === "visible") {
+            document.removeEventListener("visibilitychange", onVis);
+            resolve();
+          }
+        };
+        document.addEventListener("visibilitychange", onVis);
+        visCleanups.push(() => {
+          document.removeEventListener("visibilitychange", onVis);
+          resolve();
+        });
+      });
+    };
+
+    const showEntryAd = async () => {
+      if (cancelled) return;
+      await waitUntilVisible();
+      if (cancelled) return;
+      const adsgram = window.Adsgram;
+      if (!adsgram || typeof adsgram.init !== "function") return;
+      try {
+        const controller = adsgram.init({ blockId: "int-65072" });
+        await controller.show();
+      } catch {
+        // Ignore dismissed or unavailable timed ad errors
+      }
+    };
+
+    const delays = [5_000, 30_000, 60_000];
+    const timerIds = delays.map((ms) =>
+      window.setTimeout(() => {
+        if (cancelled) return;
+        timedAdQueueRef.current = timedAdQueueRef.current.then(() => showEntryAd());
+      }, ms),
+    );
+
+    return () => {
+      cancelled = true;
+      timerIds.forEach((id) => window.clearTimeout(id));
+      visCleanups.forEach((fn) => fn());
+    };
+  }, [channelGate]);
+
   // Total daily yield (USD/day) & per-second rate:
   // 0.01$/day starter plan (20 days) + 0.005% of coins (10 coins = +0.0005$/day) + owned miners
   const starterActive =
