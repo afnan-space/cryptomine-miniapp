@@ -24,11 +24,121 @@ const WELCOME_MARKUP = {
     [
       {
         text: "👉 [ Open Telegram App ] 📲",
-        web_app: { url: `${WEBAPP_URL}?v=6` },
+        web_app: { url: `${WEBAPP_URL}?v=7` },
       },
     ],
   ],
 };
+
+export const REQUIRED_CHANNELS = [
+  {
+    id: "ch1",
+    chatId: "@AirdropIdentifyOfficial",
+    title: "10$ Promotion",
+    url: "https://t.me/AirdropIdentifyOfficial",
+  },
+  {
+    id: "ch2",
+    chatId: "@The_Royal_Crypto",
+    title: "10$ Promotion",
+    url: "https://t.me/The_Royal_Crypto",
+  },
+];
+
+async function checkSingleChannelMember(channel, telegramId) {
+  const url = `${API_BASE}/getChatMember?chat_id=${encodeURIComponent(channel.chatId)}&user_id=${encodeURIComponent(telegramId)}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
+      const data = await res.json();
+      if (!data?.ok) {
+        if (res.status >= 500 && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        return {
+          id: channel.id,
+          title: channel.title,
+          url: channel.url,
+          handle: channel.chatId,
+          joined: false,
+          error: data?.description || "Not joined",
+        };
+      }
+      const status = data.result?.status;
+      const joined =
+        status === "creator" ||
+        status === "administrator" ||
+        status === "member" ||
+        (status === "restricted" && data.result?.is_member === true);
+      return {
+        id: channel.id,
+        title: channel.title,
+        url: channel.url,
+        handle: channel.chatId,
+        joined,
+      };
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return {
+        id: channel.id,
+        title: channel.title,
+        url: channel.url,
+        handle: channel.chatId,
+        joined: false,
+        error: err instanceof Error ? err.message : "Verification check failed",
+      };
+    }
+  }
+  return {
+    id: channel.id,
+    title: channel.title,
+    url: channel.url,
+    handle: channel.chatId,
+    joined: false,
+  };
+}
+
+export async function checkUserChannelMembership(telegramId) {
+  const uid = String(telegramId || "").trim();
+  if (!/^\d+$/.test(uid)) {
+    const devBypass = process.env.NODE_ENV !== "production";
+    return {
+      verified: devBypass,
+      channels: REQUIRED_CHANNELS.map((ch) => ({
+        id: ch.id,
+        title: ch.title,
+        url: ch.url,
+        handle: ch.chatId,
+        joined: devBypass,
+      })),
+    };
+  }
+  if (!API_BASE) {
+    return {
+      verified: false,
+      channels: REQUIRED_CHANNELS.map((ch) => ({
+        id: ch.id,
+        title: ch.title,
+        url: ch.url,
+        handle: ch.chatId,
+        joined: false,
+        error: "Bot token not configured",
+      })),
+    };
+  }
+
+  const channels = await Promise.all(
+    REQUIRED_CHANNELS.map((ch) => checkSingleChannelMember(ch, uid)),
+  );
+  return {
+    verified: channels.every((c) => c.joined),
+    channels,
+  };
+}
 
 // Preload welcome video once into memory; after first upload Telegram returns a reusable file_id (~10x faster JSON sends)
 let welcomeVideoBuffer = null;
@@ -179,7 +289,7 @@ export async function configureBotMenu() {
       menu_button: {
         type: "web_app",
         text: "Open",
-        web_app: { url: `${WEBAPP_URL}?v=6` },
+        web_app: { url: `${WEBAPP_URL}?v=7` },
       },
     });
     console.log("Configured Telegram menu button ->", WEBAPP_URL);

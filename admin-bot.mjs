@@ -5,10 +5,14 @@ import {
   adjustUserCoinsAdmin,
   adjustUserDepositBalanceAdmin,
   approveWithdrawalTx,
+  createBroadcastJob,
   findUserForAdmin,
   getAdminDashboardStats,
-  getAllBroadcastRecipientIds,
+  getBroadcastJobById,
+  getBroadcastRecipientBatch,
+  getBroadcastRecipientCount,
   getHotWalletBalances,
+  getRunningBroadcastJob,
   getWithdrawalNotificationData,
   grantUserGiftBoxAdmin,
   initDb,
@@ -16,6 +20,7 @@ import {
   listPendingWithdrawals,
   listUsersAdmin,
   listWithdrawalsAdmin,
+  markBroadcastJobStatus,
   registerAdminChatId,
   rejectWithdrawalTx,
   setHotWalletAddress,
@@ -23,6 +28,7 @@ import {
   toggleUserBanAdmin,
   toggleUserMiningAdmin,
   toggleUserVipAdmin,
+  updateBroadcastJobProgress,
 } from "./db.mjs";
 
 const ADMIN_BOT_TOKEN = process.env.ADMIN_BOT_TOKEN;
@@ -129,10 +135,15 @@ async function notifyUserViaMainBot(telegramId, text, replyMarkup = undefined) {
     });
     const data = await res.json();
     const desc = String(data?.description || "").toLowerCase();
-    const blocked = /blocked|deactivated|chat not found|user is deleted/.test(desc);
-    return { ok: Boolean(data?.ok), blocked };
+    const blocked = /blocked|deactivated|chat not found|user is deleted|bot was blocked/.test(desc);
+    const retryAfterSec =
+      data?.error_code === 429 || res.status === 429
+        ? Math.max(1, Number(data?.parameters?.retry_after) || 5)
+        : 0;
+    const transient = res.status >= 500 || Number(data?.error_code) >= 500;
+    return { ok: Boolean(data?.ok), blocked, retryAfterSec, transient };
   } catch {
-    return { ok: false, blocked: false };
+    return { ok: false, blocked: false, retryAfterSec: 0, transient: true };
   }
 }
 
@@ -159,9 +170,16 @@ async function sendBroadcastPhotoToUser(telegramId, draft) {
       });
       const data = await res.json();
       const desc = String(data?.description || "").toLowerCase();
+      const retryAfterSec =
+        data?.error_code === 429 || res.status === 429
+          ? Math.max(1, Number(data?.parameters?.retry_after) || 5)
+          : 0;
+      const transient = res.status >= 500 || Number(data?.error_code) >= 500;
       return {
         ok: Boolean(data?.ok),
-        blocked: /blocked|deactivated|chat not found|user is deleted/.test(desc),
+        blocked: /blocked|deactivated|chat not found|user is deleted|bot was blocked/.test(desc),
+        retryAfterSec,
+        transient,
       };
     }
 
@@ -190,12 +208,19 @@ async function sendBroadcastPhotoToUser(telegramId, draft) {
       draft.userBotPhotoFileId = data.result.photo[data.result.photo.length - 1].file_id;
     }
     const desc = String(data?.description || "").toLowerCase();
+    const retryAfterSec =
+      data?.error_code === 429 || res.status === 429
+        ? Math.max(1, Number(data?.parameters?.retry_after) || 5)
+        : 0;
+    const transient = res.status >= 500 || Number(data?.error_code) >= 500;
     return {
       ok: Boolean(data?.ok),
-      blocked: /blocked|deactivated|chat not found|user is deleted/.test(desc),
+      blocked: /blocked|deactivated|chat not found|user is deleted|bot was blocked/.test(desc),
+      retryAfterSec,
+      transient,
     };
   } catch {
-    return { ok: false, blocked: false };
+    return { ok: false, blocked: false, retryAfterSec: 0, transient: true };
   }
 }
 
@@ -813,14 +838,14 @@ async function showBroadcastPreview(chatId) {
     await callAdminApi("sendMessage", payload);
   }
 
-  const recipients = await getAllBroadcastRecipientIds();
+  const recipientCount = await getBroadcastRecipientCount();
   const btnCount = (draft.buttons || []).flat().length;
-  const estSeconds = Math.max(1, Math.ceil(recipients.length * 0.055));
+  const estSeconds = Math.max(1, Math.ceil(recipientCount * 0.048));
 
   const launchCard = [
     `🚀 <b>READY TO LAUNCH BROADCAST</b>`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `👥 Target Users: <code>${recipients.length}</code>`,
+    `👥 Target Users: <code>${recipientCount}</code>`,
     `🖼️ Photo: <code>${hasPhoto ? "Yes" : "No"}</code> | 💬 Text: <code>${hasText ? "Yes" : "No"}</code>`,
     `🔗 Buttons Attached: <code>${btnCount}</code>`,
     `⏱️ Estimated Time: <code>${formatDurationMinutes(estSeconds * 1000)}</code>`,
@@ -845,7 +870,281 @@ async function showBroadcastPreview(chatId) {
   });
 }
 
+let activeBroadcastJobId = null;
+const cancelledBroadcastJobIds = new Set();
+
+async function runBroadcastJob(jobId) {
+  if (activeBroadcastJobId !== null) return;
+  activeBroadcastJobId = jobId;
+
+  try {
+    const job = await getBroadcastJobById(jobId);
+    if (!job || job.status !== "running") return;
+
+    const chatId = job.admin_chat_id;
+    let messageId = job.progress_message_id;
+    let total = Number(job.total_users) || (await getBroadcastRecipientCount());
+    let processed = Number(job.processed) || 0;
+    let sent = Number(job.sent) || 0;
+    let blocked = Number(job.blocked) || 0;
+    let failed = Number(job.failed) || 0;
+    let cursorId = String(job.last_cursor_id || "");
+    const startedAt = job.started_at ? new Date(job.started_at).getTime() : Date.now();
+
+    const draft = {
+      text: job.text_content || null,
+      photoBytes: job.photo_base64 ? Buffer.from(job.photo_base64, "base64") : null,
+      photoFilename: job.photo_filename || "broadcast.jpg",
+      photoMime: job.photo_mime || "image/jpeg",
+      userBotPhotoFileId: job.user_bot_photo_file_id || null,
+      buttons: Array.isArray(job.buttons_json) ? job.buttons_json : [],
+    };
+    const replyMarkup =
+      draft.buttons && draft.buttons.length > 0 ? { inline_keyboard: draft.buttons } : undefined;
+
+    const renderProgressText = (state = "running") => {
+      const denom = Math.max(total, processed, 1);
+      const pct = state === "completed" ? 100 : Math.min(99, Math.round((processed / denom) * 100));
+      const elapsedMs = Math.max(1, Date.now() - startedAt);
+      const avgMsPerUser = processed > 0 ? elapsedMs / processed : 48;
+      const remainingMs = state === "running" ? Math.max(0, total - processed) * avgMsPerUser : 0;
+
+      const header =
+        state === "completed"
+          ? `✅ <b>BROADCAST COMPLETED!</b>`
+          : state === "cancelled"
+            ? `🛑 <b>BROADCAST STOPPED</b>`
+            : `🚀 <b>BROADCASTING TO USERS...</b>`;
+
+      return [
+        header,
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `<code>${buildProgressBar(pct)}</code>`,
+        `📊 Progress: <code>${processed} / ${Math.max(total, processed)}</code>`,
+        ``,
+        `👥 Total Users: <code>${Math.max(total, processed)}</code>`,
+        `✅ Delivered: <code>${sent}</code>`,
+        `🚫 Blocked / Deactivated: <code>${blocked}</code>`,
+        `❌ Failed (Other): <code>${failed}</code>`,
+        state === "running"
+          ? `⏱️ Time Remaining: <code>${formatDurationMinutes(remainingMs)}</code>`
+          : `⏱️ Total Time Taken: <code>${formatDurationMinutes(elapsedMs)}</code>`,
+      ].join("\n");
+    };
+
+    const safeEditProgress = async (state = "running") => {
+      const markup =
+        state === "running"
+          ? { inline_keyboard: [[{ text: "🛑 Stop Broadcast", callback_data: `adm:bc_stop:${jobId}` }]] }
+          : { inline_keyboard: [[{ text: "⬅️ Back to Dashboard", callback_data: "adm:refresh" }]] };
+      try {
+        const res = await sendOrEditScreen(chatId, messageId, renderProgressText(state), markup);
+        if (res?.message_id && !messageId) {
+          messageId = res.message_id;
+          await updateBroadcastJobProgress(jobId, {
+            processed,
+            sent,
+            blocked,
+            failed,
+            lastCursorId: cursorId,
+            progressMessageId: messageId,
+          }).catch(() => {});
+        }
+      } catch (editErr) {
+        console.warn("Broadcast progress edit failed (ignored):", editErr?.message || editErr);
+      }
+    };
+
+    await safeEditProgress("running");
+
+    // Global pacer (~21 msgs/sec across concurrent workers) with shared 429 retry_after pause
+    const TARGET_SLOT_MS = 48;
+    const CONCURRENCY = 12;
+    let nextDispatchAt = Date.now();
+    let globalPauseUntil = 0;
+
+    const acquireSendSlot = async () => {
+      while (true) {
+        const now = Date.now();
+        if (now < globalPauseUntil) {
+          await new Promise((r) => setTimeout(r, Math.min(globalPauseUntil - now, 60_000)));
+          continue;
+        }
+        if (now >= nextDispatchAt) {
+          nextDispatchAt = now + TARGET_SLOT_MS;
+          return;
+        }
+        const waitMs = nextDispatchAt - now;
+        nextDispatchAt += TARGET_SLOT_MS;
+        await new Promise((r) => setTimeout(r, waitMs));
+        if (Date.now() < globalPauseUntil) continue;
+        return;
+      }
+    };
+
+    const sendOneWithRetry = async (uid) => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (cancelledBroadcastJobIds.has(jobId)) {
+          return { cancelled: true };
+        }
+        await acquireSendSlot();
+        if (cancelledBroadcastJobIds.has(jobId)) {
+          return { cancelled: true };
+        }
+
+        const outcome =
+          draft.photoBytes || draft.userBotPhotoFileId
+            ? await sendBroadcastPhotoToUser(uid, draft)
+            : await notifyUserViaMainBot(uid, draft.text, replyMarkup);
+
+        if (outcome.retryAfterSec > 0) {
+          const pauseMs = Math.min(120_000, (outcome.retryAfterSec + 1) * 1000);
+          globalPauseUntil = Math.max(globalPauseUntil, Date.now() + pauseMs);
+          nextDispatchAt = Math.max(nextDispatchAt, globalPauseUntil);
+          continue;
+        }
+        if (!outcome.ok && !outcome.blocked && outcome.transient && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          continue;
+        }
+        return outcome;
+      }
+      return { ok: false, blocked: false };
+    };
+
+    let wasCancelled = false;
+    while (true) {
+      if (cancelledBroadcastJobIds.has(jobId)) {
+        wasCancelled = true;
+        break;
+      }
+
+      const batch = await getBroadcastRecipientBatch(cursorId, 500);
+      if (batch.length === 0) break;
+
+      let startIdx = 0;
+      // Warm up reusable Telegram file_id on the first successful photo send before parallelizing
+      if (draft.photoBytes && !draft.userBotPhotoFileId) {
+        while (startIdx < batch.length && !draft.userBotPhotoFileId) {
+          if (cancelledBroadcastJobIds.has(jobId)) {
+            wasCancelled = true;
+            break;
+          }
+          const uid = batch[startIdx];
+          const outcome = await sendOneWithRetry(uid);
+          if (outcome.cancelled) {
+            wasCancelled = true;
+            break;
+          }
+          processed += 1;
+          if (outcome.ok) sent += 1;
+          else if (outcome.blocked) blocked += 1;
+          else failed += 1;
+          cursorId = uid;
+          startIdx += 1;
+        }
+        await updateBroadcastJobProgress(jobId, {
+          processed,
+          sent,
+          blocked,
+          failed,
+          lastCursorId: cursorId,
+          userBotPhotoFileId: draft.userBotPhotoFileId || undefined,
+        }).catch(() => {});
+        if (wasCancelled) break;
+      }
+
+      // Process remaining IDs in 100-user sub-chunks so cursor checkpoints stay strictly ordered
+      for (let offset = startIdx; offset < batch.length; offset += 100) {
+        if (cancelledBroadcastJobIds.has(jobId)) {
+          wasCancelled = true;
+          break;
+        }
+        const subChunk = batch.slice(offset, offset + 100);
+        let subIdx = 0;
+        const workerCount = Math.min(CONCURRENCY, subChunk.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (true) {
+              const i = subIdx++;
+              if (i >= subChunk.length) break;
+              const uid = subChunk[i];
+              const outcome = await sendOneWithRetry(uid);
+              if (outcome.cancelled) {
+                wasCancelled = true;
+                break;
+              }
+              processed += 1;
+              if (outcome.ok) sent += 1;
+              else if (outcome.blocked) blocked += 1;
+              else failed += 1;
+            }
+          }),
+        );
+
+        if (wasCancelled) {
+          await updateBroadcastJobProgress(jobId, {
+            processed,
+            sent,
+            blocked,
+            failed,
+            lastCursorId: cursorId,
+          }).catch(() => {});
+          break;
+        }
+
+        cursorId = subChunk[subChunk.length - 1];
+        await updateBroadcastJobProgress(jobId, {
+          processed,
+          sent,
+          blocked,
+          failed,
+          lastCursorId: cursorId,
+          userBotPhotoFileId: draft.userBotPhotoFileId || undefined,
+        }).catch((dbErr) => {
+          console.error("Broadcast checkpoint error:", dbErr?.message || dbErr);
+        });
+        await safeEditProgress("running");
+      }
+
+      if (wasCancelled) break;
+    }
+
+    if (wasCancelled) {
+      await markBroadcastJobStatus(jobId, "cancelled").catch(() => {});
+      await safeEditProgress("cancelled");
+    } else {
+      total = Math.max(total, processed);
+      await markBroadcastJobStatus(jobId, "completed").catch(() => {});
+      await safeEditProgress("completed");
+    }
+  } catch (err) {
+    console.error("Fatal broadcast worker error:", err?.message || err);
+    await markBroadcastJobStatus(jobId, "failed").catch(() => {});
+  } finally {
+    cancelledBroadcastJobIds.delete(jobId);
+    if (activeBroadcastJobId === jobId) {
+      activeBroadcastJobId = null;
+    }
+  }
+}
+
 async function launchBroadcast(chatId, messageId) {
+  if (activeBroadcastJobId !== null) {
+    await sendOrEditScreen(
+      chatId,
+      messageId,
+      "⚠️ Another broadcast is currently running. Wait for it to finish or stop it first.",
+      {
+        inline_keyboard: [
+          [{ text: "🛑 Stop Active Broadcast", callback_data: `adm:bc_stop:${activeBroadcastJobId}` }],
+          [{ text: "⬅️ Dashboard", callback_data: "adm:refresh" }],
+        ],
+      },
+    );
+    return;
+  }
+
   const draft = getOrCreateBroadcastDraft(chatId);
   const hasPhoto = Boolean(draft.photoBytes || draft.photoAdminFileId);
   const hasText = Boolean(draft.text && draft.text.trim());
@@ -857,8 +1156,7 @@ async function launchBroadcast(chatId, messageId) {
   }
 
   chatStates.delete(chatId);
-  const recipients = await getAllBroadcastRecipientIds();
-  const total = recipients.length;
+  const total = await getBroadcastRecipientCount();
 
   if (total === 0) {
     await sendOrEditScreen(
@@ -871,68 +1169,21 @@ async function launchBroadcast(chatId, messageId) {
     return;
   }
 
-  let processed = 0;
-  let sent = 0;
-  let blocked = 0;
-  let failed = 0;
-  const startedAt = Date.now();
-  let lastEditAt = 0;
-
-  const renderProgressText = (done = false) => {
-    const pct = total > 0 ? Math.round((processed / total) * 100) : 100;
-    const elapsedMs = Date.now() - startedAt;
-    const avgMsPerUser = processed > 0 ? elapsedMs / processed : 55;
-    const remainingMs = done ? 0 : (total - processed) * avgMsPerUser;
-
-    return [
-      done ? `✅ <b>BROADCAST COMPLETED!</b>` : `🚀 <b>BROADCASTING TO USERS...</b>`,
-      `━━━━━━━━━━━━━━━━━━━━`,
-      `<code>${buildProgressBar(pct)}</code>`,
-      `📊 Progress: <code>${processed} / ${total}</code>`,
-      ``,
-      `👥 Total Users: <code>${total}</code>`,
-      `✅ Delivered: <code>${sent}</code>`,
-      `🚫 Blocked / Deactivated: <code>${blocked}</code>`,
-      `❌ Failed (Other): <code>${failed}</code>`,
-      done
-        ? `⏱️ Total Time Taken: <code>${formatDurationMinutes(elapsedMs)}</code>`
-        : `⏱️ Time Remaining: <code>${formatDurationMinutes(remainingMs)}</code>`,
-    ].join("\n");
-  };
-
-  await sendOrEditScreen(chatId, messageId, renderProgressText(false), { inline_keyboard: [] });
-  lastEditAt = Date.now();
-
-  const replyMarkup =
-    draft.buttons && draft.buttons.length > 0 ? { inline_keyboard: draft.buttons } : undefined;
-
-  for (const uid of recipients) {
-    let outcome;
-    if (draft.photoBytes || draft.userBotPhotoFileId) {
-      outcome = await sendBroadcastPhotoToUser(uid, draft);
-    } else {
-      outcome = await notifyUserViaMainBot(uid, draft.text, replyMarkup);
-    }
-
-    processed += 1;
-    if (outcome.ok) sent += 1;
-    else if (outcome.blocked) blocked += 1;
-    else failed += 1;
-
-    if (Date.now() - lastEditAt >= 1200 && processed < total) {
-      await sendOrEditScreen(chatId, messageId, renderProgressText(false), { inline_keyboard: [] });
-      lastEditAt = Date.now();
-    }
-
-    if (processed < total) {
-      await new Promise((r) => setTimeout(r, 45));
-    }
-  }
-
-  await sendOrEditScreen(chatId, messageId, renderProgressText(true), {
-    inline_keyboard: [[{ text: "⬅️ Back to Dashboard", callback_data: "adm:refresh" }]],
+  const job = await createBroadcastJob({
+    adminChatId: chatId,
+    progressMessageId: messageId,
+    textContent: draft.text || null,
+    photoBytes: draft.photoBytes || null,
+    photoFilename: draft.photoFilename || "broadcast.jpg",
+    photoMime: draft.photoMime || "image/jpeg",
+    userBotPhotoFileId: draft.userBotPhotoFileId || null,
+    buttons: draft.buttons || [],
+    totalUsers: total,
   });
+
   broadcastDrafts.delete(chatId);
+  // Run in background so admin bot polling stays responsive and timeouts never abort delivery
+  void runBroadcastJob(job.id);
 }
 
 async function handleCallbackQuery(cb) {
@@ -1295,6 +1546,16 @@ async function handleCallbackQuery(cb) {
       return;
     }
 
+    if (data.startsWith("adm:bc_stop:")) {
+      const stopJobId = Number(data.split(":")[2]);
+      if (Number.isFinite(stopJobId)) {
+        cancelledBroadcastJobIds.add(stopJobId);
+        await markBroadcastJobStatus(stopJobId, "cancelled").catch(() => {});
+      }
+      await callAdminApi("answerCallbackQuery", { callback_query_id: cb.id, text: "🛑 Stopping broadcast..." });
+      return;
+    }
+
     await callAdminApi("answerCallbackQuery", { callback_query_id: cb.id });
   } catch (err) {
     await callAdminApi("answerCallbackQuery", {
@@ -1527,6 +1788,13 @@ async function startAdminBot() {
   console.log(
     `Admin Bot started: @${me?.result?.username || "admin_bot"} (id=${me?.result?.id || "?"})`,
   );
+
+  // Resume any unfinished broadcast job that was interrupted by a restart/redeploy
+  const pendingJob = await getRunningBroadcastJob().catch(() => null);
+  if (pendingJob) {
+    console.log(`Resuming interrupted broadcast job #${pendingJob.id} from cursor=${pendingJob.last_cursor_id}`);
+    void runBroadcastJob(pendingJob.id);
+  }
 
   let offset = 0;
   while (true) {

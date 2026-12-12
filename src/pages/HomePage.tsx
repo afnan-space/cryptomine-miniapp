@@ -10,7 +10,6 @@ import UpgradeBanner from "../components/UpgradeBanner";
 import { MINERS } from "../config/miners";
 import { MINING_DATA } from "../config/appData";
 import {
-  PurchasePlanRequiredError,
   buyMinerApi,
   collectMiningApi,
   creditDepositApi,
@@ -19,13 +18,15 @@ import {
   startMiningApi,
   submitWithdrawApi,
   syncUserState,
+  verifyChannelsApi,
+  type ChannelItem,
   type DbReferralItem,
   type DbTransactionItem,
   type HydratedUserState,
   type OpenedBoxEntry,
 } from "../config/api";
+import ChannelJoinGate from "./ChannelJoinGate";
 import type { EarnSubTab } from "./EarnPage";
-import { useLang } from "../i18n/LanguageContext";
 import { openTelegramLink } from "../telegram/useTelegram";
 import { useTelegramUser } from "../telegram/useTelegramUser";
 
@@ -54,7 +55,6 @@ function useToast() {
 
 export default function HomePage() {
   const user = useTelegramUser();
-  const { tr } = useLang();
   const { message, show } = useToast();
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     try {
@@ -88,7 +88,10 @@ export default function HomePage() {
   const [referrals, setReferrals] = useState<DbReferralItem[]>([]);
   const [history, setHistory] = useState<DbTransactionItem[]>([]);
   const [hasDeposited, setHasDeposited] = useState(false);
-  const [planPopupStage, setPlanPopupStage] = useState<"deposit" | "plan2" | null>(null);
+  const [channelGate, setChannelGate] = useState<"checking" | "required" | "verified">("checking");
+  const [gateChannels, setGateChannels] = useState<ChannelItem[]>([]);
+  const channelGateRef = useRef<"checking" | "required" | "verified">("checking");
+  channelGateRef.current = channelGate;
   const [focusMinerId, setFocusMinerId] = useState<string | null>(null);
   const [giftBoxesAvailable, setGiftBoxesAvailable] = useState<number>(MINING_DATA.giftBoxesAvailable);
   const [dailyBoxesOpened, setDailyBoxesOpened] = useState<number>(0);
@@ -141,10 +144,32 @@ export default function HomePage() {
         isPremium: user.isPremium,
       })
         .then((state) => {
-          if (!cancelled) applyHydratedState(state);
+          if (cancelled) return;
+          applyHydratedState(state);
+          if (state.channelStatus) {
+            setGateChannels(state.channelStatus.channels || []);
+            if (channelGateRef.current === "checking") {
+              setChannelGate(state.channelStatus.verified ? "verified" : "required");
+            }
+          } else if (channelGateRef.current === "checking") {
+            setChannelGate("verified");
+          }
         })
         .catch((err) => {
           console.warn("Neon DB sync fallback:", err);
+          if (!cancelled && channelGateRef.current === "checking") {
+            verifyChannelsApi(user.telegramId)
+              .then((res) => {
+                if (cancelled) return;
+                setGateChannels(res.channels || []);
+                setChannelGate(res.verified ? "verified" : "required");
+              })
+              .catch(() => {
+                if (!cancelled) {
+                  setChannelGate("required");
+                }
+              });
+          }
         });
     };
 
@@ -264,6 +289,25 @@ export default function HomePage() {
       .catch(() => {});
   }, [user.telegramId, applyHydratedState]);
 
+  if (channelGate === "checking") {
+    return (
+      <div className="flex min-h-dvh w-full items-center justify-center bg-[#070b1a]">
+        <div className="h-9 w-9 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (channelGate === "required") {
+    return (
+      <ChannelJoinGate
+        telegramId={user.telegramId}
+        channels={gateChannels}
+        onChannelsUpdate={setGateChannels}
+        onVerified={() => setChannelGate("verified")}
+      />
+    );
+  }
+
   return (
     <div className="relative min-h-dvh">
       {/* Keep looping cave video mounted & GPU-warmed so switching tabs or looping never lags */}
@@ -366,19 +410,11 @@ export default function HomePage() {
                     applyHydratedState(state);
                   }}
                   onWithdrawSubmitted={async (payload) => {
-                    try {
-                      const { state } = await submitWithdrawApi({
-                        telegramId: user.telegramId,
-                        ...payload,
-                      });
-                      applyHydratedState(state);
-                    } catch (err) {
-                      if (err instanceof PurchasePlanRequiredError) {
-                        setWalletSubView(null);
-                        setPlanPopupStage(err.code === "DEPOSIT_REQUIRED" ? "deposit" : "plan2");
-                      }
-                      throw err;
-                    }
+                    const { state } = await submitWithdrawApi({
+                      telegramId: user.telegramId,
+                      ...payload,
+                    });
+                    applyHydratedState(state);
                   }}
                   onNotify={show}
                 />
@@ -412,145 +448,14 @@ export default function HomePage() {
           setActiveTab("wallet");
         }}
         onWithdrawSubmitted={async (payload) => {
-          try {
-            const { state } = await submitWithdrawApi({
-              telegramId: user.telegramId,
-              ...payload,
-            });
-            applyHydratedState(state);
-          } catch (err) {
-            if (err instanceof PurchasePlanRequiredError) {
-              setHomeWalletSheet(null);
-              setPlanPopupStage(err.code === "DEPOSIT_REQUIRED" ? "deposit" : "plan2");
-            }
-            throw err;
-          }
+          const { state } = await submitWithdrawApi({
+            telegramId: user.telegramId,
+            ...payload,
+          });
+          applyHydratedState(state);
         }}
         onNotify={show}
       />
-
-      {planPopupStage && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="purchase-plan-popup-title"
-          className="fixed inset-0 z-[70] flex items-start justify-center bg-black/60 px-4 pt-[calc(env(safe-area-inset-top,0px)+1.25rem)] backdrop-blur-sm"
-          onClick={() => setPlanPopupStage(null)}
-        >
-          <div
-            className="relative w-full max-w-md overflow-hidden rounded-3xl border border-white/15 bg-gradient-to-b from-[#151e36] via-[#0e1528] to-[#0a0f1d] p-5 text-slate-100 shadow-[0_24px_60px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.12)] animate-[slide-up-fade_0.22s_ease-out]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div
-              aria-hidden
-              className={`pointer-events-none absolute inset-x-0 top-0 h-1 ${
-                planPopupStage === "deposit"
-                  ? "bg-gradient-to-r from-sky-400 via-[#2f8bff] to-indigo-500"
-                  : "bg-gradient-to-r from-amber-300 via-gold-400 to-amber-500"
-              }`}
-            />
-
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <span
-                  className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-widest ${
-                    planPopupStage === "deposit"
-                      ? "bg-[#2f8bff]/15 text-sky-300 border border-[#2f8bff]/30"
-                      : "bg-amber-400/15 text-amber-300 border border-amber-400/30"
-                  }`}
-                >
-                  {planPopupStage === "deposit"
-                    ? tr("Withdrawal Locked", "Вывод закрыт")
-                    : tr("Plan #2 Required", "Требуется План №2")}
-                </span>
-                <h3
-                  id="purchase-plan-popup-title"
-                  className="mt-2 text-base font-extrabold tracking-tight text-white"
-                >
-                  {planPopupStage === "deposit"
-                    ? tr("Deposit Required", "Требуется депозит")
-                    : tr("Purchase 2 Number Plan & Withdraw Now", "Купите План №2 и выводите сейчас")}
-                </h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-300/90">
-                  {planPopupStage === "deposit"
-                    ? tr(
-                        "Please make a deposit first to unlock withdrawals.",
-                        "Пожалуйста, сначала внесите депозит, чтобы открыть вывод средств.",
-                      )
-                    : tr(
-                        "Please purchase Plan #2 (Coal Miner — 5$) to unlock instant withdrawals.",
-                        "Пожалуйста, купите План №2 (Coal Miner — 5$), чтобы мгновенно вывести средства.",
-                      )}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close"
-                onClick={() => setPlanPopupStage(null)}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-xs font-bold text-slate-300 transition-colors hover:bg-white/15 cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="mt-4 flex items-center gap-2.5">
-              {planPopupStage === "deposit" ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlanPopupStage(null);
-                      setHomeWalletSheet("deposit");
-                    }}
-                    className="flex-1 rounded-2xl bg-gradient-to-b from-[#3b96ff] to-[#1468e8] py-3 text-xs font-extrabold tracking-wide text-white shadow-[0_6px_18px_rgba(29,123,245,0.35)] transition-all hover:brightness-110 active:scale-[0.97] cursor-pointer"
-                  >
-                    {tr("Deposit Now", "Пополнить сейчас")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlanPopupStage(null);
-                      setWalletSubView(null);
-                      setHomeWalletSheet(null);
-                      setFocusMinerId(null);
-                      setActiveTab("miners");
-                    }}
-                    className="flex-1 rounded-2xl border border-white/15 bg-white/[0.06] py-3 text-xs font-bold text-slate-200 transition-all hover:bg-white/12 active:scale-[0.97] cursor-pointer"
-                  >
-                    {tr("View Plans", "Планы")}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlanPopupStage(null);
-                      setWalletSubView(null);
-                      setHomeWalletSheet(null);
-                      setFocusMinerId("m10");
-                      setActiveTab("miners");
-                    }}
-                    className="flex-1 rounded-2xl bg-gradient-to-b from-gold-300 via-gold-400 to-gold-500 py-3 text-xs font-extrabold tracking-wide text-navy-950 shadow-[0_6px_18px_rgba(255,201,60,0.32)] transition-all hover:brightness-105 active:scale-[0.97] cursor-pointer"
-                  >
-                    {tr("Purchase 2 Number Plan", "Купить План №2")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlanPopupStage(null);
-                      setHomeWalletSheet("deposit");
-                    }}
-                    className="flex-1 rounded-2xl border border-[#2f8bff]/45 bg-[#2f8bff]/18 py-3 text-xs font-bold text-sky-300 transition-all hover:bg-[#2f8bff]/28 active:scale-[0.97] cursor-pointer"
-                  >
-                    {tr("Deposit Now", "Пополнить")}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {message && (
         <div

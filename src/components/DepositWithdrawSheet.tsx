@@ -3,8 +3,9 @@ import QRCode from "qrcode";
 import { IconCheck, IconChevronRight, IconCopy } from "./icons";
 import { formatUsdt } from "../config/appData";
 import {
-  PurchasePlanRequiredError,
   expireDepositSessionApi,
+  prepareWithdrawApi,
+  recordWithdrawAdApi,
   type HydratedUserState,
 } from "../config/api";
 import {
@@ -58,6 +59,24 @@ export const SUPPORTED_COINS: CoinOption[] = [
 ];
 
 const TURNSTILE_SITEKEY = "0x4AAAAAAEb2dceWS4s_7C2G";
+const ADSGRAM_BLOCK_ID = "int-65072";
+const FREE_WITHDRAW_AD_COUNT = 5;
+
+interface AdsgramAdResult {
+  done?: boolean;
+  description?: string;
+  state?: string;
+  error?: boolean;
+}
+
+interface AdsgramAdController {
+  show: () => Promise<AdsgramAdResult>;
+  destroy?: () => void;
+}
+
+interface AdsgramSdk {
+  init: (options: { blockId: string; debug?: boolean }) => AdsgramAdController;
+}
 
 interface TurnstileApi {
   render: (
@@ -78,6 +97,7 @@ interface TurnstileApi {
 declare global {
   interface Window {
     turnstile?: TurnstileApi;
+    Adsgram?: AdsgramSdk;
   }
 }
 
@@ -119,7 +139,7 @@ export default function DepositWithdrawSheet({
   onNotify,
 }: DepositWithdrawSheetProps) {
   const { tr } = useLang();
-  const [sheetStep, setSheetStep] = useState<1 | 2>(1);
+  const [sheetStep, setSheetStep] = useState<1 | 2 | 3>(1);
   const [sheetPhase, setSheetPhase] = useState<"up" | "down">("up");
   const [selectedCoinId, setSelectedCoinId] = useState<CoinOption["id"]>("usdt");
   const selectedCoin =
@@ -151,6 +171,9 @@ export default function DepositWithdrawSheet({
   const [withdrawAmount, setWithdrawAmount] = useState("");
   const [withdrawAddress, setWithdrawAddress] = useState("");
   const [withdrawSubmitting, setWithdrawSubmitting] = useState(false);
+  const [preparingFreeWithdraw, setPreparingFreeWithdraw] = useState(false);
+  const [adTasksDone, setAdTasksDone] = useState<boolean[]>([false, false, false, false, false]);
+  const [activeAdIdx, setActiveAdIdx] = useState<number | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
@@ -161,6 +184,9 @@ export default function DepositWithdrawSheet({
       setSheetStep(1);
       setSheetPhase("up");
       setWithdrawAmount("");
+      setAdTasksDone([false, false, false, false, false]);
+      setActiveAdIdx(null);
+      setPreparingFreeWithdraw(false);
       setDepositError(null);
       setDepositStatus("waiting");
       setDepositLoading(false);
@@ -493,10 +519,12 @@ export default function DepositWithdrawSheet({
       onClose();
       setSheetStep(1);
       setSheetPhase("up");
+      setAdTasksDone([false, false, false, false, false]);
+      setActiveAdIdx(null);
     }, 220);
   };
 
-  const transitionToStep = (nextStep: 1 | 2) => {
+  const transitionToStep = (nextStep: 1 | 2 | 3) => {
     setSheetPhase("down");
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
@@ -551,34 +579,12 @@ export default function DepositWithdrawSheet({
     }
   };
 
-  const handleWithdrawSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitFinalWithdraw = async () => {
     if (withdrawSubmitting) return;
-    if (!hasWithdrawInput || !Number.isFinite(parsedWithdrawAmount) || parsedWithdrawAmount <= 0) {
-      onNotify?.(tr("Enter a valid withdrawal amount", "Введите корректную сумму вывода"));
-      return;
-    }
     const amount = Math.round(parsedWithdrawAmount * 100000) / 100000;
-    if (amount < selectedCoin.minWithdraw) {
-      onNotify?.(`Minimum withdrawal for ${selectedCoin.symbol} is ${selectedCoin.minWithdraw}$`);
-      return;
-    }
-    if (amount > balanceUsdt + 1e-9) {
-      onNotify?.(tr("Insufficient withdraw balance", "Недостаточно средств для вывода"));
-      return;
-    }
-    if (!withdrawAddress.trim()) {
-      onNotify?.(`Enter a ${selectedCoin.symbol} (${selectedCoin.network}) address`);
-      return;
-    }
-    if (!turnstileToken) {
-      onNotify?.("Please complete the Cloudflare Turnstile check");
-      return;
-    }
-
+    const submitAmount = Math.min(amount, balanceUsdt);
     try {
       setWithdrawSubmitting(true);
-      const submitAmount = Math.min(amount, balanceUsdt);
       if (onWithdrawSubmitted) {
         await onWithdrawSubmitted({
           coinSymbol: selectedCoin.symbol,
@@ -602,24 +608,129 @@ export default function DepositWithdrawSheet({
       setTurnstileToken(null);
       setWithdrawAmount("");
       setWithdrawAddress("");
+      setAdTasksDone([false, false, false, false, false]);
       closeSheet();
-      onNotify?.(`Withdrawal of ${submitAmount.toFixed(2)} USDT submitted!`);
+      onNotify?.(
+        tr(
+          `Withdrawal of ${submitAmount.toFixed(2)} USDT submitted!`,
+          `Заявка на вывод ${submitAmount.toFixed(2)} USDT отправлена!`,
+        ),
+      );
     } catch (err: unknown) {
-      if (err instanceof PurchasePlanRequiredError) {
-        if (widgetIdRef.current && window.turnstile) {
-          try {
-            window.turnstile.reset(widgetIdRef.current);
-          } catch {}
-        }
-        setTurnstileToken(null);
-        closeSheet();
-        return;
-      }
       onNotify?.(err instanceof Error ? err.message : "Withdrawal failed");
     } finally {
       setWithdrawSubmitting(false);
     }
   };
+
+  const handleWithdrawSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (withdrawSubmitting || preparingFreeWithdraw) return;
+    if (!hasWithdrawInput || !Number.isFinite(parsedWithdrawAmount) || parsedWithdrawAmount <= 0) {
+      onNotify?.(tr("Enter a valid withdrawal amount", "Введите корректную сумму вывода"));
+      return;
+    }
+    const amount = Math.round(parsedWithdrawAmount * 100000) / 100000;
+    if (amount < selectedCoin.minWithdraw) {
+      onNotify?.(`Minimum withdrawal for ${selectedCoin.symbol} is ${selectedCoin.minWithdraw}$`);
+      return;
+    }
+    if (amount > balanceUsdt + 1e-9) {
+      onNotify?.(tr("Insufficient withdraw balance", "Недостаточно средств для вывода"));
+      return;
+    }
+    if (!withdrawAddress.trim()) {
+      onNotify?.(`Enter a ${selectedCoin.symbol} (${selectedCoin.network}) address`);
+      return;
+    }
+    if (!turnstileToken) {
+      onNotify?.("Please complete the Cloudflare Turnstile check");
+      return;
+    }
+
+    try {
+      setPreparingFreeWithdraw(true);
+      if (telegramId) {
+        await prepareWithdrawApi({
+          telegramId,
+          coinSymbol: selectedCoin.symbol,
+          address: withdrawAddress.trim(),
+          amount: Math.min(amount, balanceUsdt),
+        });
+      }
+      setAdTasksDone([false, false, false, false, false]);
+      setActiveAdIdx(null);
+      transitionToStep(3);
+    } catch (err: unknown) {
+      onNotify?.(err instanceof Error ? err.message : "Unable to start free withdrawal");
+    } finally {
+      setPreparingFreeWithdraw(false);
+    }
+  };
+
+  const handleWatchAdTask = async (idx: number) => {
+    if (activeAdIdx !== null || withdrawSubmitting || adTasksDone[idx]) return;
+    const adsgram = window.Adsgram;
+    if (!adsgram || typeof adsgram.init !== "function") {
+      onNotify?.(
+        tr(
+          "Ad SDK is still loading or blocked. Please disable ad blockers and try again.",
+          "Реклама загружается или заблокирована. Отключите блокировщик и повторите.",
+        ),
+      );
+      return;
+    }
+
+    setActiveAdIdx(idx);
+    try {
+      const controller = adsgram.init({ blockId: ADSGRAM_BLOCK_ID });
+      const result = await controller.show();
+      if (result?.error) {
+        throw new Error(
+          result.description ||
+            tr("Please watch the complete ad", "Досмотрите рекламу до конца"),
+        );
+      }
+
+      if (telegramId) {
+        let recorded = false;
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await recordWithdrawAdApi(telegramId);
+            recorded = true;
+            break;
+          } catch (e) {
+            lastErr = e;
+            await new Promise((r) => setTimeout(r, 300));
+          }
+        }
+        if (!recorded) {
+          throw lastErr instanceof Error ? lastErr : new Error("Failed to verify ad view");
+        }
+      }
+
+      const nextState = adTasksDone.map((done, i) => (i === idx ? true : done));
+      setAdTasksDone(nextState);
+      const completed = nextState.filter(Boolean).length;
+      if (completed >= FREE_WITHDRAW_AD_COUNT) {
+        setActiveAdIdx(null);
+        await submitFinalWithdraw();
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" && err && "description" in err
+            ? String((err as { description?: unknown }).description)
+            : tr("Ad was not completed. Please try again.", "Реклама не досмотрена. Попробуйте снова.");
+      onNotify?.(msg);
+    } finally {
+      setActiveAdIdx(null);
+    }
+  };
+
+  const completedAdsCount = adTasksDone.filter(Boolean).length;
 
   return (
     <div
@@ -719,7 +830,7 @@ export default function DepositWithdrawSheet({
                 })}
               </div>
             </div>
-          ) : (
+          ) : sheetStep === 2 ? (
             <div className="flex flex-col gap-5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -1032,11 +1143,11 @@ export default function DepositWithdrawSheet({
 
                   <button
                     type="submit"
-                    disabled={!turnstileToken || withdrawSubmitting}
+                    disabled={!turnstileToken || withdrawSubmitting || preparingFreeWithdraw}
                     className="mt-0.5 rounded-2xl bg-gradient-to-b from-[#2f8bff] to-[#1468e8] py-3.5 text-sm font-bold text-white shadow-[0_6px_18px_rgba(29,123,245,0.32)] transition-all hover:brightness-110 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
                   >
-                    {withdrawSubmitting
-                      ? tr("Submitting...", "Отправка...")
+                    {preparingFreeWithdraw
+                      ? tr("Checking...", "Проверка...")
                       : isWithdrawAmountValid
                         ? `${tr("Confirm Withdraw", "Подтвердить вывод")} • ${parsedWithdrawAmount.toFixed(2)} USDT`
                         : tr("Confirm Withdraw", "Подтвердить вывод")}
@@ -1047,6 +1158,149 @@ export default function DepositWithdrawSheet({
                   </div>
                 </form>
               )}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={activeAdIdx !== null || withdrawSubmitting}
+                    onClick={() => transitionToStep(2)}
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-white/12 bg-[#141926] text-slate-200 hover:bg-[#1c2335] disabled:opacity-40 cursor-pointer"
+                    aria-label="Back to withdraw details"
+                  >
+                    <IconChevronRight className="h-4 w-4 rotate-180" />
+                  </button>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-extrabold text-white">
+                        {tr("Free Withdraw", "Бесплатный вывод")}
+                      </h3>
+                      <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                        {completedAdsCount}/5 {tr("Ads", "Реклам")}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      {tr(
+                        "Watch 5 ads below to confirm your free withdraw request",
+                        "Посмотрите 5 реклам ниже, чтобы подтвердить бесплатный вывод",
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={activeAdIdx !== null || withdrawSubmitting}
+                  onClick={closeSheet}
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/12 bg-[#141926] text-xs font-bold text-slate-200 hover:bg-[#1c2335] disabled:opacity-40 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Withdraw Summary + Progress */}
+              <div className="rounded-2xl border border-white/12 bg-[#111624] p-3.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-400">
+                    {tr("Withdraw Amount", "Сумма вывода")}
+                  </span>
+                  <span className="font-extrabold tabular-nums text-white">
+                    {Number.isFinite(parsedWithdrawAmount) ? parsedWithdrawAmount.toFixed(2) : "0.00"} USDT{" "}
+                    <span className="text-sky-400">({selectedCoin.symbol})</span>
+                  </span>
+                </div>
+                <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-amber-400 via-emerald-400 to-emerald-500 transition-all duration-300"
+                    style={{ width: `${(completedAdsCount / FREE_WITHDRAW_AD_COUNT) * 100}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* 5 Ad Tasks List */}
+              <div className="flex flex-col gap-2.5">
+                {adTasksDone.map((done, idx) => {
+                  const isPlaying = activeAdIdx === idx;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition-all ${
+                        done
+                          ? "border-emerald-400/35 bg-emerald-500/10"
+                          : "border-white/10 bg-[#121622]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl font-extrabold shadow-sm ${
+                            done
+                              ? "bg-emerald-400 text-slate-950"
+                              : "bg-gradient-to-br from-[#FFD75E] to-[#F0A320] text-[#0b0f1c]"
+                          }`}
+                        >
+                          {done ? (
+                            <IconCheck className="h-4 w-4" strokeWidth={3} />
+                          ) : (
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              className="h-4 w-4"
+                              aria-hidden
+                            >
+                              <path d="M8 5.5v13l11-6.5-11-6.5Z" />
+                            </svg>
+                          )}
+                        </div>
+                        <div>
+                          <p className="text-xs font-extrabold text-white">
+                            {tr(`Watch Ad #${idx + 1}`, `Реклама №${idx + 1}`)}
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            {done
+                              ? tr("Completed", "Выполнено")
+                              : tr("Watch short ad task", "Посмотрите короткую рекламу")}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={done || activeAdIdx !== null || withdrawSubmitting}
+                        onClick={() => handleWatchAdTask(idx)}
+                        className={`shrink-0 rounded-xl px-4 py-2 text-xs font-extrabold transition-all active:scale-95 ${
+                          done
+                            ? "bg-emerald-400/20 text-emerald-300 cursor-default"
+                            : "bg-gradient-to-b from-[#FFD75E] to-[#F0A320] text-[#0b0f1c] shadow-[0_3px_10px_rgba(240,163,32,0.3)] hover:brightness-105 disabled:opacity-50 cursor-pointer"
+                        }`}
+                      >
+                        {done
+                          ? tr("Done", "Готово")
+                          : isPlaying
+                            ? tr("Loading...", "Загрузка...")
+                            : tr("Watch", "Смотреть")}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={completedAdsCount < FREE_WITHDRAW_AD_COUNT || withdrawSubmitting}
+                onClick={submitFinalWithdraw}
+                className="mt-1 rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-600 py-3.5 text-sm font-extrabold text-slate-950 shadow-[0_6px_18px_rgba(16,185,129,0.3)] transition-all hover:brightness-105 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
+              >
+                {withdrawSubmitting
+                  ? tr("Confirming Withdraw...", "Подтверждение...")
+                  : completedAdsCount >= FREE_WITHDRAW_AD_COUNT
+                    ? tr("Confirm Withdraw Request", "Подтвердить вывод")
+                    : tr(
+                        `Watch ${FREE_WITHDRAW_AD_COUNT - completedAdsCount} More Ad${FREE_WITHDRAW_AD_COUNT - completedAdsCount === 1 ? "" : "s"}`,
+                        `Осталось посмотреть: ${FREE_WITHDRAW_AD_COUNT - completedAdsCount}`,
+                      )}
+              </button>
             </div>
           )}
         </div>

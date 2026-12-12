@@ -232,6 +232,29 @@ export async function initDb() {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS claim_available_notified BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS mining_stopped_notified BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_referred_by TEXT REFERENCES users(telegram_id) ON DELETE SET NULL;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS withdraw_ads_watched INTEGER NOT NULL DEFAULT 0;
+
+        CREATE TABLE IF NOT EXISTS broadcast_jobs (
+          id SERIAL PRIMARY KEY,
+          admin_chat_id TEXT NOT NULL,
+          progress_message_id INTEGER,
+          text_content TEXT,
+          photo_base64 TEXT,
+          photo_filename TEXT,
+          photo_mime TEXT,
+          user_bot_photo_file_id TEXT,
+          buttons_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+          status TEXT NOT NULL DEFAULT 'running',
+          total_users INTEGER NOT NULL DEFAULT 0,
+          processed INTEGER NOT NULL DEFAULT 0,
+          sent INTEGER NOT NULL DEFAULT 0,
+          blocked INTEGER NOT NULL DEFAULT 0,
+          failed INTEGER NOT NULL DEFAULT 0,
+          last_cursor_id TEXT NOT NULL DEFAULT '',
+          started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          finished_at TIMESTAMPTZ
+        );
         CREATE INDEX IF NOT EXISTS idx_users_multi_banned ON users (telegram_id) WHERE multi_banned = TRUE AND multi_unbanned = FALSE;
         CREATE INDEX IF NOT EXISTS idx_users_active_mining_alerts
           ON users (mining_cycle_ends_at)
@@ -1935,6 +1958,91 @@ export async function verifyAndCreditRelayDeposit({
   return result.state;
 }
 
+export async function prepareWithdrawCheck({
+  telegramId,
+  coinSymbol,
+  address,
+  amount,
+}) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const sym = String(coinSymbol || "").trim().toUpperCase();
+  const serverMin = SERVER_MIN_WITHDRAW[sym];
+  if (!serverMin) throw new Error(`Unsupported withdrawal currency: ${sym || "unknown"}`);
+  const dest = String(address || "").trim();
+  if (dest.length < 10 || dest.length > 160) {
+    throw new Error("Invalid destination address");
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const res = await client.query(`SELECT * FROM users WHERE telegram_id = $1 FOR UPDATE`, [uid]);
+    if (res.rows.length === 0) throw new Error("User not found");
+    const row = res.rows[0];
+    if (row.is_banned) {
+      throw new Error("Account is suspended. Contact support.");
+    }
+
+    const available = roundUsdt(row.total_balance_usdt);
+    let withdrawAmount = available;
+    if (amount !== undefined && amount !== null && String(amount).trim() !== "") {
+      const requested = Number(amount);
+      if (!Number.isFinite(requested) || requested <= 0) {
+        throw new Error("Invalid withdrawal amount");
+      }
+      withdrawAmount = roundUsdt(requested);
+    }
+
+    if (withdrawAmount < serverMin) {
+      throw new Error(`Minimum withdrawal for ${sym} is ${serverMin}$`);
+    }
+    if (withdrawAmount > available) {
+      throw new Error("Insufficient balance for withdrawal");
+    }
+
+    const limitRes = await client.query(
+      `SELECT COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW()))::int AS today_count
+       FROM transactions
+       WHERE telegram_id = $1
+         AND type = 'withdraw'
+         AND status != 'Rejected'`,
+      [uid],
+    );
+    const todayWithdrawCount = Number(limitRes.rows[0]?.today_count) || 0;
+    if (todayWithdrawCount >= 2) {
+      throw new Error("Daily Limit Reached (2/2): Please try again tomorrow.");
+    }
+
+    await client.query(
+      `UPDATE users SET withdraw_ads_watched = 0, updated_at = NOW() WHERE telegram_id = $1`,
+      [uid],
+    );
+    await client.query("COMMIT");
+    return { ok: true, amount: withdrawAmount, adsRequired: 5 };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function recordWithdrawAdWatched(telegramId) {
+  await initDb();
+  const uid = String(telegramId).trim();
+  const res = await pool.query(
+    `UPDATE users
+     SET withdraw_ads_watched = LEAST(5, COALESCE(withdraw_ads_watched, 0) + 1),
+         updated_at = NOW()
+     WHERE telegram_id = $1
+     RETURNING withdraw_ads_watched`,
+    [uid],
+  );
+  if (res.rows.length === 0) throw new Error("User not found");
+  return { adsWatched: Number(res.rows[0].withdraw_ads_watched) || 0 };
+}
+
 export async function submitWithdraw({
   telegramId,
   coinSymbol,
@@ -1989,31 +2097,13 @@ export async function submitWithdraw({
     );
     const todayWithdrawCount = Number(limitRes.rows[0]?.today_count) || 0;
 
-    const PLAN_2_OR_HIGHER_IDS = new Set(["m10", "m6", "m4", "m3", "m1", "m8", "m7", "m2", "m9"]);
-    const ownedEntries = Object.entries(row.owned_miners || {});
-    const hasPaidMiner = ownedEntries.some(([, v]) => Number(v) > 0);
-    const hasDepositedOrPlan =
-      Boolean(row.has_deposited) ||
-      Number(row.deposit_balance_usdt) > 0 ||
-      hasPaidMiner;
-
-    if (!hasDepositedOrPlan) {
-      const err = new Error("Please make a deposit to unlock withdrawals.");
-      err.code = "DEPOSIT_REQUIRED";
-      throw err;
-    }
-
-    const hasPlan2OrHigher = ownedEntries.some(
-      ([id, v]) => PLAN_2_OR_HIGHER_IDS.has(id) && Number(v) > 0,
-    );
-    if (!hasPlan2OrHigher) {
-      const err = new Error("Please purchase 2 Number Plan & withdraw now.");
-      err.code = "PLAN_2_REQUIRED";
-      throw err;
-    }
-
     if (todayWithdrawCount >= 2) {
       throw new Error("Daily Limit Reached (2/2): Please try again tomorrow.");
+    }
+
+    const adsWatched = Number(row.withdraw_ads_watched) || 0;
+    if (adsWatched < 5) {
+      throw new Error(`Please watch all 5 ads to confirm your free withdrawal (${adsWatched}/5).`);
     }
 
     const settingRes = await client.query(
@@ -2027,6 +2117,7 @@ export async function submitWithdraw({
       `UPDATE users
        SET total_balance_usdt = $1::double precision,
            total_withdrawn_usdt = $2::double precision,
+           withdraw_ads_watched = 0,
            wd_available_notified = CASE WHEN $1::double precision < 0.1 THEN FALSE ELSE wd_available_notified END,
            updated_at = NOW()
        WHERE telegram_id = $3`,
@@ -2745,9 +2836,132 @@ export async function listDepositsAdmin(limit = 10, offset = 0) {
 export async function getAllBroadcastRecipientIds() {
   await initDb();
   const res = await pool.query(
-    `SELECT telegram_id FROM users WHERE telegram_id ~ '^[0-9]+$'`,
+    `SELECT telegram_id FROM users WHERE telegram_id ~ '^[0-9]+$' ORDER BY telegram_id ASC`,
   );
   return res.rows.map((r) => r.telegram_id);
+}
+
+export async function getBroadcastRecipientCount() {
+  await initDb();
+  const res = await pool.query(
+    `SELECT COUNT(*)::int AS cnt FROM users WHERE telegram_id ~ '^[0-9]+$'`,
+  );
+  return Number(res.rows[0]?.cnt) || 0;
+}
+
+export async function getBroadcastRecipientBatch(afterTelegramId = "", limit = 1000) {
+  await initDb();
+  const cursor = String(afterTelegramId || "");
+  const batchSize = Math.max(1, Math.min(5000, Number(limit) || 1000));
+  const res = await pool.query(
+    `SELECT telegram_id
+     FROM users
+     WHERE telegram_id ~ '^[0-9]+$'
+       AND ($1 = '' OR telegram_id > $1)
+     ORDER BY telegram_id ASC
+     LIMIT $2`,
+    [cursor, batchSize],
+  );
+  return res.rows.map((r) => r.telegram_id);
+}
+
+export async function createBroadcastJob({
+  adminChatId,
+  progressMessageId = null,
+  textContent = null,
+  photoBytes = null,
+  photoFilename = null,
+  photoMime = null,
+  userBotPhotoFileId = null,
+  buttons = [],
+  totalUsers = 0,
+}) {
+  await initDb();
+  const photoBase64 = photoBytes ? Buffer.from(photoBytes).toString("base64") : null;
+  const res = await pool.query(
+    `INSERT INTO broadcast_jobs (
+       admin_chat_id, progress_message_id, text_content, photo_base64,
+       photo_filename, photo_mime, user_bot_photo_file_id, buttons_json,
+       status, total_users
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'running', $9)
+     RETURNING *`,
+    [
+      String(adminChatId),
+      progressMessageId,
+      textContent,
+      photoBase64,
+      photoFilename,
+      photoMime,
+      userBotPhotoFileId,
+      JSON.stringify(buttons || []),
+      Number(totalUsers) || 0,
+    ],
+  );
+  return res.rows[0];
+}
+
+export async function getRunningBroadcastJob() {
+  await initDb();
+  const res = await pool.query(
+    `SELECT * FROM broadcast_jobs WHERE status = 'running' ORDER BY id DESC LIMIT 1`,
+  );
+  return res.rows[0] || null;
+}
+
+export async function getBroadcastJobById(jobId) {
+  await initDb();
+  const res = await pool.query(`SELECT * FROM broadcast_jobs WHERE id = $1`, [Number(jobId)]);
+  return res.rows[0] || null;
+}
+
+export async function updateBroadcastJobProgress(
+  jobId,
+  {
+    processed,
+    sent,
+    blocked,
+    failed,
+    lastCursorId,
+    userBotPhotoFileId = undefined,
+    progressMessageId = undefined,
+  },
+) {
+  await initDb();
+  await pool.query(
+    `UPDATE broadcast_jobs
+     SET processed = $2,
+         sent = $3,
+         blocked = $4,
+         failed = $5,
+         last_cursor_id = $6,
+         user_bot_photo_file_id = COALESCE($7, user_bot_photo_file_id),
+         progress_message_id = COALESCE($8, progress_message_id),
+         updated_at = NOW()
+     WHERE id = $1`,
+    [
+      Number(jobId),
+      Number(processed) || 0,
+      Number(sent) || 0,
+      Number(blocked) || 0,
+      Number(failed) || 0,
+      String(lastCursorId || ""),
+      userBotPhotoFileId === undefined ? null : userBotPhotoFileId,
+      progressMessageId === undefined ? null : progressMessageId,
+    ],
+  );
+}
+
+export async function markBroadcastJobStatus(jobId, status) {
+  await initDb();
+  await pool.query(
+    `UPDATE broadcast_jobs
+     SET status = $2,
+         finished_at = CASE WHEN $2 IN ('completed', 'cancelled', 'failed') THEN NOW() ELSE finished_at END,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [Number(jobId), String(status)],
+  );
 }
 
 const PRIMARY_ADMIN_ID = "8829204942";

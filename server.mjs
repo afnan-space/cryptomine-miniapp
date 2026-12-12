@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { sendWithdrawalAlertToAdmins } from "./admin-notify.mjs";
-import { getWebhookSecret, handleStartUpdate } from "./bot-core.mjs";
+import { checkUserChannelMembership, getWebhookSecret, handleStartUpdate } from "./bot-core.mjs";
 import {
   sendPayoutChannelPost,
   sendUserWithdrawalProcessing,
@@ -21,9 +21,11 @@ import {
   markNotificationsRead,
   openGiftBox,
   pool,
+  prepareWithdrawCheck,
   processMiningAndBalanceAlerts,
   reactivateLatestDepositSessionDb,
   reconcilePendingDepositsSweep,
+  recordWithdrawAdWatched,
   resetOpenedBoxes,
   saveDepositSessionDb,
   startStarterMining,
@@ -365,17 +367,26 @@ const server = createServer(async (req, res) => {
     const deviceId = String(req.headers["x-device-id"] || body.deviceId || "").trim() || null;
 
     if (path === "/api/user/sync") {
-      const state = await syncUser({
-        telegramId: authTelegramId,
-        username: signedUser ? signedUser.username : (body.username ?? null),
-        firstName: signedUser ? signedUser.firstName : (body.firstName ?? null),
-        photoUrl: signedUser ? signedUser.photoUrl : (body.photoUrl ?? null),
-        startParam: signedUser?.startParam ?? body.startParam ?? null,
-        isPremium: signedUser ? signedUser.isPremium : Boolean(body.isPremium),
-        deviceId,
-        clientIp,
-      });
-      sendJson(res, 200, state);
+      const [state, channelStatus] = await Promise.all([
+        syncUser({
+          telegramId: authTelegramId,
+          username: signedUser ? signedUser.username : (body.username ?? null),
+          firstName: signedUser ? signedUser.firstName : (body.firstName ?? null),
+          photoUrl: signedUser ? signedUser.photoUrl : (body.photoUrl ?? null),
+          startParam: signedUser?.startParam ?? body.startParam ?? null,
+          isPremium: signedUser ? signedUser.isPremium : Boolean(body.isPremium),
+          deviceId,
+          clientIp,
+        }),
+        checkUserChannelMembership(authTelegramId),
+      ]);
+      sendJson(res, 200, { ...state, channelStatus });
+      return;
+    }
+
+    if (path === "/api/channels/verify") {
+      const channelStatus = await checkUserChannelMembership(authTelegramId);
+      sendJson(res, 200, channelStatus);
       return;
     }
 
@@ -605,6 +616,23 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (path === "/api/wallet/withdraw/prepare") {
+      const result = await prepareWithdrawCheck({
+        telegramId: authTelegramId,
+        coinSymbol: body.coinSymbol,
+        address: body.address,
+        amount: body.amount,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (path === "/api/wallet/withdraw/ad-watched") {
+      const result = await recordWithdrawAdWatched(authTelegramId);
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (path === "/api/wallet/withdraw") {
       const result = await submitWithdraw({
         telegramId: authTelegramId,
@@ -730,7 +758,8 @@ const server = createServer(async (req, res) => {
       message.includes("Unsupported") ||
       message.includes("Invalid") ||
       message.includes("not confirmed") ||
-      message.includes("No active deposit");
+      message.includes("No active deposit") ||
+      message.includes("watch all 5 ads");
 
     if (isForbidden) {
       sendJson(res, 403, { error: message });

@@ -95,11 +95,26 @@ export interface DbNotificationItem {
   createdAt: string;
 }
 
+export interface ChannelItem {
+  id: string;
+  title: string;
+  url: string;
+  handle: string;
+  joined: boolean;
+  error?: string;
+}
+
+export interface ChannelStatus {
+  verified: boolean;
+  channels: ChannelItem[];
+}
+
 export interface HydratedUserState {
   user: DbUserProfile;
   history: DbTransactionItem[];
   referrals: DbReferralItem[];
   notifications: DbNotificationItem[];
+  channelStatus?: ChannelStatus;
 }
 
 async function postApi<T>(url: string, body: Record<string, unknown>): Promise<T> {
@@ -196,6 +211,23 @@ export function creditDepositApi(payload: {
   txRef?: string;
 }): Promise<{ state: HydratedUserState }> {
   return postApi("/api/wallet/deposit/credit", payload);
+}
+
+export function verifyChannelsApi(telegramId: string): Promise<ChannelStatus> {
+  return postApi("/api/channels/verify", { telegramId });
+}
+
+export function prepareWithdrawApi(payload: {
+  telegramId: string;
+  coinSymbol: string;
+  address: string;
+  amount: number;
+}): Promise<{ ok: boolean; amount: number; adsRequired: number }> {
+  return postApi("/api/wallet/withdraw/prepare", payload);
+}
+
+export function recordWithdrawAdApi(telegramId: string): Promise<{ adsWatched: number }> {
+  return postApi("/api/wallet/withdraw/ad-watched", { telegramId });
 }
 
 export function submitWithdrawApi(payload: {
